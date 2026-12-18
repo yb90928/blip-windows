@@ -1,3 +1,29 @@
+# blip for Windows · Windows 终端网速测试
+
+[**下载 Windows x64 版**](https://github.com/yb90928/blip-windows/releases/latest) · [中文使用说明](WINDOWS.md) · [原项目 picogeeks/blip](https://github.com/picogeeks/blip)
+
+非官方 Windows 移植版，基于 [blip 0.6.3](https://github.com/picogeeks/blip/commit/244e38623b465d694dd4608e7abb8699642303a5)。保留原版交互面板、命令行输出、SQLite 历史与主题；增加 Windows 网卡识别、终端状态恢复、中文路径与 80×24 窄屏支持。界面为英文。无需管理员权限、WSL 或 Rust。
+
+**Quick start:** Download `blip.exe` from [Releases](https://github.com/yb90928/blip-windows/releases/latest), or extract the Windows x64 ZIP. Open PowerShell in that folder.
+
+```powershell
+.\blip.exe                         # Interactive dashboard: R to run, Q to quit
+.\blip.exe --cli --size 25          # One-shot test
+.\blip.exe --doctor --offline       # Offline diagnostics
+```
+
+如果希望在任意目录输入 `blip`，将程序放到固定目录，按 [PATH 设置步骤](WINDOWS.md) 添加该目录并重新打开终端。隐私模式只遮挡显示；不保存测速历史请用 `.\blip.exe --cli --privacy --no-save`。
+
+- **Build:** Windows x64 Rust stable + C toolchain, then run [build-windows.ps1](build-windows.ps1).
+- **Updates:** Use this fork’s Releases for Windows. The built-in update checker tracks upstream, not this port.
+- **License:** [MIT](LICENSE). Original work by Soumitri Pattnaik (picogeeks).
+
+---
+
+## Upstream documentation · 以下为原版说明
+
+The badges, Linux/macOS installer, screenshots and platform notes below refer to the original upstream project, not the Windows release.
+
 ```text
 ██╗     ██╗ ●
 ██║     ██║██╗██████╗
@@ -14,6 +40,10 @@ made with ♥ by picogeeks
 [![CI](https://github.com/picogeeks/blip/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/picogeeks/blip/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/picogeeks/blip?color=00afff&label=release)](https://github.com/picogeeks/blip/releases/latest) [![MIT license](https://img.shields.io/badge/license-MIT-00d787)](https://github.com/picogeeks/blip/blob/main/LICENSE) ![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-00afff) ![Rust](https://img.shields.io/badge/rust-2021-af87ff)
 
 ![blip interactive TUI demo](assets/demo-tui.gif)
+
+## Windows x64 port
+
+See [WINDOWS.md](WINDOWS.md) for Windows Terminal usage and [build-windows.ps1](build-windows.ps1) for a native build. The upstream support table, installer, release channels and examples below refer to the original project.
 
 ## Quick Start
 

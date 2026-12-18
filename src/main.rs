@@ -7,6 +7,8 @@ mod history;
 mod theme;
 mod tui;
 mod update;
+#[cfg(windows)]
+mod windows;
 
 use clap::Parser;
 
@@ -27,9 +29,15 @@ mod tests;
 fn main() {
     let args = CliArgs::parse();
 
+    std::process::exit(dispatch(args));
+}
+
+fn dispatch(args: CliArgs) -> i32 {
+    #[cfg(windows)]
+    let _console = windows::ConsoleMode::enable();
     if args.man {
         print!("{}", render_man_page());
-        std::process::exit(0);
+        return 0;
     }
 
     let (config, config_issues) = load_config(None);
@@ -85,12 +93,12 @@ fn main() {
             as_json,
             settings.no_color,
         );
-        std::process::exit(code);
+        return code;
     }
 
     if args.check_update || args.copy {
         let code = run_cli_check_update(as_json, settings.no_color, &settings.theme, args.copy);
-        std::process::exit(code);
+        return code;
     }
 
     if let Some(limit) = args.history {
@@ -102,7 +110,7 @@ fn main() {
             settings.no_color,
             &settings.theme,
         );
-        std::process::exit(code);
+        return code;
     }
 
     if args.cli || args.simple || args.csv || args.json || args.format.is_some() {
@@ -118,6 +126,12 @@ fn main() {
             !args.no_update_check,
         );
         std::process::exit(code);
+    }
+
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!("blip: interactive terminal required. Use --cli or --json for redirected I/O.");
+        return 2;
     }
 
     let env_theme = std::env::var(THEME_ENV)
@@ -141,10 +155,10 @@ fn main() {
         !args.no_update_check,
         explicit,
     ) {
-        Ok(code) => std::process::exit(code),
+        Ok(code) => code,
         Err(e) => {
             eprintln!("blip: TUI error: {e}");
-            std::process::exit(1);
+            1
         }
     }
 }

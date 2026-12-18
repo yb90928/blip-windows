@@ -39,6 +39,12 @@ fn check_platform() -> (&'static str, String) {
 
 fn check_terminal() -> (&'static str, String) {
     let term = std::env::var("TERM").unwrap_or_default();
+    #[cfg(windows)]
+    let term = if term.is_empty() {
+        "Win32".to_string()
+    } else {
+        term
+    };
     if !std::io::stdout().is_terminal() {
         let t = if term.is_empty() { "unset" } else { &term };
         return ("warn", format!("stdout is not a TTY (TERM={t})"));
@@ -49,10 +55,11 @@ fn check_terminal() -> (&'static str, String) {
     }
     match crossterm::terminal::size() {
         Ok((cols, rows)) => {
-            if cols < 82 || rows < 27 {
+            let (min_w, min_h) = crate::constants::MIN_TERMINAL;
+            if cols < min_w || rows < min_h {
                 (
                     "warn",
-                    format!("TERM={term} · {cols}x{rows} (TUI needs at least 82x27)"),
+                    format!("TERM={term} · {cols}x{rows} (TUI needs at least {min_w}x{min_h})"),
                 )
             } else {
                 ("ok", format!("TERM={term} · {cols}x{rows}"))

@@ -3,9 +3,15 @@ use tempfile::TempDir;
 
 #[test]
 fn test_cli_subprocess_modes() {
-    let bin = env!("CARGO_BIN_EXE_blip");
+    let exe = env!("CARGO_BIN_EXE_blip");
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("cli_test.db");
+    let command = || {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.env("BLIP_CONFIG", dir.path().join("missing.json"))
+            .env("BLIP_HOME", dir.path());
+        cmd
+    };
 
     {
         let conn = Connection::open(&db_path).unwrap();
@@ -31,25 +37,21 @@ fn test_cli_subprocess_modes() {
         .unwrap();
     }
 
-    let out = std::process::Command::new(bin)
-        .arg("--version")
-        .output()
-        .unwrap();
+    let out = command().arg("--version").output().unwrap();
     assert!(out.status.success());
     let ver = String::from_utf8_lossy(&out.stdout);
     assert!(ver.contains("blip"));
 
-    let out = std::process::Command::new(bin)
+    let out = command()
         .args(["--doctor", "--offline", "--json", "--db"])
         .arg(&db_path)
-        .env_remove("BLIP_CONFIG")
         .output()
         .unwrap();
     assert!(out.status.success());
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["ok"], true);
 
-    let out = std::process::Command::new(bin)
+    let out = command()
         .args(["--history", "0", "--json", "--privacy", "--db"])
         .arg(&db_path)
         .output()
@@ -62,7 +64,7 @@ fn test_cli_subprocess_modes() {
     assert_eq!(hist["runs"][0]["ip"], "░░░.░░░.░░░.░░░");
     assert_eq!(hist["runs"][0]["vpn"], "░░░");
 
-    let out = std::process::Command::new(bin)
+    let out = command()
         .args(["--history", "--no-unicode", "--no-color", "--db"])
         .arg(&db_path)
         .output()
@@ -70,4 +72,40 @@ fn test_cli_subprocess_modes() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.is_ascii(), "expected pure ASCII output, got: {text}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_bom_config_and_paths() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("带 空格");
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.join("配置.json");
+    std::fs::write(&config, "\u{feff}{\"privacy\":true}").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_blip"))
+            .env("BLIP_CONFIG", &config)
+            .env("BLIP_HOME", &root)
+            .env("BLIP_UPDATE_FAKE_LATEST", "v1.0.0")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--history", "--json"]);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["privacy_mode"], true);
+    assert!(root.join("history.db").is_file());
+    let out = run(&["--history", "--json", "--db", root.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    let info = run(&["--check-update", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert!(value["upgrade_command"]
+        .as_str()
+        .unwrap()
+        .starts_with("explorer.exe https://"));
+    assert_eq!(run(&["--privacy"]).status.code(), Some(2));
 }

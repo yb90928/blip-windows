@@ -49,6 +49,9 @@ pub struct CliOverrides {
 }
 
 pub fn blip_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("BLIP_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home);
+    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".blip")
@@ -69,7 +72,10 @@ pub fn config_path() -> PathBuf {
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
+    let rest = raw.strip_prefix("~/");
+    #[cfg(windows)]
+    let rest = rest.or_else(|| raw.strip_prefix("~\\"));
+    if let Some(rest) = rest {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }
@@ -97,7 +103,7 @@ pub fn load_config(path: Option<&Path>) -> (ConfigData, Vec<String>) {
         }
     };
 
-    let data: Value = match serde_json::from_str(&raw) {
+    let data: Value = match serde_json::from_str(raw.trim_start_matches('\u{feff}')) {
         Ok(v) => v,
         Err(e) => {
             return (

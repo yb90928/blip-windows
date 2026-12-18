@@ -1,6 +1,6 @@
 [package]
 name = "blip"
-version = "0.6.3"
+version = "0.6.3+win.1"
 edition = "2021"
 description = "A fast internet speed test TUI + CLI for your terminal"
 license = "MIT"
@@ -16,6 +16,15 @@ ureq = { version = "2.10", features = ["json", "tls"] }
 chrono = "0.4"
 ctrlc = "3.4"
 dirs = "5.0"
+
+unicode-width = "0.2.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis", "Win32_System_Console",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3.13"

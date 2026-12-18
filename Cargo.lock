@@ -106,7 +106,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "blip"
-version = "0.6.3"
+version = "0.6.3+win.1"
 dependencies = [
  "chrono",
  "clap",
@@ -118,7 +118,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-width 0.2.0",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

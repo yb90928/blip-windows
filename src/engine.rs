@@ -718,6 +718,11 @@ pub fn detect_local_interface() -> (String, String, String, String) {
     let mut physical_fallback = String::new();
     let mut active_tunnels: Vec<String> = Vec::new();
 
+    #[cfg(windows)]
+    if let Some((summary, media, vpn)) = crate::windows::network_profile() {
+        return (summary, media, vpn, lan_ip);
+    }
+
     if cfg!(target_os = "linux") {
         if let Ok(content) = std::fs::read_to_string("/proc/net/route") {
             for line in content.lines().skip(1) {

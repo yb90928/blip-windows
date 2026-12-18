@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -16,9 +16,9 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph};
 use ratatui::{Frame, Terminal};
 
 use crate::constants::{
-    build_logo_lines, format_edge_node, glyph, logo_dots, mask_iface, pulse_bars, render_sparkline,
-    render_sparkline_live, render_thick_bar, size_preset_for_mb, split_legacy_iface_vpn, to_ascii,
-    use_unicode, SIZE_PRESETS, VERSION,
+    build_logo_lines, cell_pad, cell_text, format_edge_node, glyph, logo_dots, mask_iface,
+    pulse_bars, render_sparkline, render_sparkline_live, render_thick_bar, size_preset_for_mb,
+    split_legacy_iface_vpn, to_ascii, use_unicode, MIN_TERMINAL, SIZE_PRESETS, VERSION,
 };
 use crate::engine::{SpeedTestRunner, TestError, TestPhase, TestResult};
 use crate::history::{HistoryRow, HistoryStore};
@@ -29,6 +29,7 @@ use crate::update::{
     remember_update_prompt, should_auto_prompt_update, update_badge_text, upgrade_command,
     UpdateInfo,
 };
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModalKind {
@@ -119,10 +120,13 @@ impl BlipTuiApp {
         };
 
         // Spawn background metadata fetch
-        let meta_runner = runner.clone();
-        std::thread::spawn(move || {
-            meta_runner.fetch_network_meta();
-        });
+        #[cfg(not(test))]
+        {
+            let meta_runner = runner.clone();
+            std::thread::spawn(move || {
+                meta_runner.fetch_network_meta();
+            });
+        }
 
         // Spawn background update check if enabled
         let update_rx = if check_updates && auto_update_check_enabled() {
@@ -194,10 +198,15 @@ impl BlipTuiApp {
                 self.testing = false;
                 self.test_started_at = None;
                 self.test_rx = None;
+                let res = if self.runner.is_cancelled() {
+                    Err(TestError::Cancelled)
+                } else {
+                    res
+                };
                 match res {
                     Ok(r) => {
                         let st_snap = self.runner.snapshot();
-                        let _ = self.store.save(
+                        let saved = self.store.save(
                             r.ping_ms,
                             r.down_mbps,
                             r.up_mbps,
@@ -220,7 +229,10 @@ impl BlipTuiApp {
                         st.ping_val = format!("{:.1}", r.ping_ms);
                         st.down_val = format!("{:.2}", r.down_mbps);
                         st.up_val = format!("{:.2}", r.up_mbps);
-                        st.status = "Test complete — Press [r] to run again".to_string();
+                        st.status = match saved {
+                            Ok(()) => "Test complete — Press [r] to run again".to_string(),
+                            Err(e) => format!("Test complete, history not saved: {e}"),
+                        };
                     }
                     Err(TestError::Cancelled) => {
                         let mut st = self.runner.state.lock().unwrap();
@@ -478,11 +490,11 @@ impl BlipTuiApp {
             BorderType::Plain
         };
 
-        // Terminal dimension guard: 82x27
-        if area.width < 82 || area.height < 27 {
+        let (min_w, min_h) = MIN_TERMINAL;
+        if area.width < min_w || area.height < min_h {
             if area.height < 4 {
                 let msg = format!(
-                    "Terminal too small: {}x{} (min 82x27)",
+                    "Terminal too small: {}x{} (min {min_w}x{min_h})",
                     area.width, area.height
                 );
                 let p = Paragraph::new(msg)
@@ -504,7 +516,7 @@ impl BlipTuiApp {
                             .add_modifier(Modifier::BOLD),
                     )),
                     Line::from(Span::styled(
-                        "Minimum : 82x27",
+                        format!("Minimum : {min_w}x{min_h}"),
                         Style::default().fg(colors.muted),
                     )),
                 ];
@@ -516,7 +528,7 @@ impl BlipTuiApp {
         }
 
         let st = self.runner.snapshot();
-        let margin = 2u16;
+        let margin = if area.width < 82 { 1 } else { 2 };
         let inner = Rect::new(
             area.x + margin,
             area.y,
@@ -528,13 +540,13 @@ impl BlipTuiApp {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1),          // top padding
-                Constraint::Length(6),          // header (y=1..6)
-                Constraint::Length(6),          // profile split (y=7..12)
-                Constraint::Length(4),          // metric cards (y=13..16)
-                Constraint::Length(bar_height), // progress + status
-                Constraint::Min(5),             // history browser
-                Constraint::Length(1),          // footer keybinds
+                Constraint::Length(u16::from(area.height >= 25)), // reclaim one row at 80x24
+                Constraint::Length(6),                            // header (y=1..6)
+                Constraint::Length(6),                            // profile split (y=7..12)
+                Constraint::Length(4),                            // metric cards (y=13..16)
+                Constraint::Length(bar_height),                   // progress + status
+                Constraint::Min(5),                               // history browser
+                Constraint::Length(1),                            // footer keybinds
             ])
             .split(inner);
 
@@ -1040,6 +1052,15 @@ impl BlipTuiApp {
                     .fg(colors.white)
                     .add_modifier(Modifier::BOLD),
             ));
+        // The header already shows the adapter. On compact terminals keep the
+        // LAN address intact instead of truncating both names and addresses.
+        let joint = to_ascii(&format!("{disp_iface}  •  LAN: {disp_lan}"));
+        let left_width = left_block.inner(cols[0]).width as usize;
+        let (label, local) = if joint.width() + 11 <= left_width {
+            ("Interface: ", joint)
+        } else {
+            ("LAN      : ", disp_lan.to_string())
+        };
         let left_lines = vec![
             Line::from(vec![
                 Span::styled("ISP      : ", Style::default().fg(colors.muted)),
@@ -1050,11 +1071,8 @@ impl BlipTuiApp {
                 Span::styled(disp_loc, Style::default().fg(colors.white)),
             ]),
             Line::from(vec![
-                Span::styled("Interface: ", Style::default().fg(colors.muted)),
-                Span::styled(
-                    to_ascii(&format!("{disp_iface}  •  LAN: {disp_lan}")),
-                    Style::default().fg(colors.accent),
-                ),
+                Span::styled(label, Style::default().fg(colors.muted)),
+                Span::styled(local, Style::default().fg(colors.accent)),
             ]),
             Line::from(vec![
                 Span::styled("VPN      : ", Style::default().fg(colors.muted)),
@@ -1084,6 +1102,13 @@ impl BlipTuiApp {
                     .fg(colors.accent)
                     .add_modifier(Modifier::BOLD),
             ));
+        let server = if st.edge_server.width() + 11 > right_block.inner(cols[2]).width as usize {
+            st.edge_server
+                .split_once(" (")
+                .map_or(st.edge_server.as_str(), |(host, _)| host)
+        } else {
+            &st.edge_server
+        };
         let right_lines = vec![
             Line::from(vec![
                 Span::styled("Node     : ", Style::default().fg(colors.muted)),
@@ -1098,7 +1123,7 @@ impl BlipTuiApp {
             ]),
             Line::from(vec![
                 Span::styled("Server   : ", Style::default().fg(colors.muted)),
-                Span::styled(&st.edge_server, Style::default().fg(colors.white)),
+                Span::styled(server, Style::default().fg(colors.white)),
             ]),
             Line::from(vec![
                 Span::styled("Protocol : ", Style::default().fg(colors.muted)),
@@ -1244,7 +1269,9 @@ impl BlipTuiApp {
                     Style::default().fg(colors.muted),
                 ))
             } else if let Some(samples) = live_samples {
-                let max_cells = (cols[idx * 2].width as usize).saturating_sub(6).clamp(6, 18);
+                let max_cells = (cols[idx * 2].width as usize)
+                    .saturating_sub(6)
+                    .clamp(6, 18);
                 let per_cell = if use_unicode() { 2 } else { 1 };
                 let take_n = max_cells * per_cell;
                 let slice = if samples.len() > take_n {
@@ -1469,7 +1496,12 @@ impl BlipTuiApp {
         if show_vpn {
             hdr.push_str(&format!("  {:<6}", "VPN"));
         }
-        hdr.push_str("  ISP & Location");
+        let extra = (inner.width as usize).saturating_sub(hdr.len());
+        if extra >= 16 {
+            hdr.push_str("  ISP & Location");
+        } else if extra >= 5 {
+            hdr.push_str("  ISP");
+        }
         let hdr_len = hdr.chars().count();
         if (inner.width as usize) > hdr_len {
             hdr.push_str(&" ".repeat((inner.width as usize) - hdr_len));
@@ -1523,8 +1555,8 @@ impl BlipTuiApp {
             };
 
             let row_rect = Rect::new(inner.x, inner.y + 1 + vis_idx as u16, inner.width, 1);
-            let iface_col: String = disp_iface.chars().take(12).collect();
-            let vpn_col: String = disp_vpn.chars().take(6).collect();
+            let iface_col = cell_pad(&disp_iface, 12);
+            let vpn_col = cell_pad(&disp_vpn, 6);
             let (prefix, prefix_col) = if selected {
                 (to_ascii("▸ "), colors.accent)
             } else if is_peak {
@@ -1570,7 +1602,7 @@ impl BlipTuiApp {
 
             let disp_dt = if let Some((d, t)) = row.tested_at.split_once(' ') {
                 let short_d = if compact && d.len() >= 10 {
-                    &d[5..]
+                    d.get(5..).unwrap_or(d)
                 } else {
                     d
                 };
@@ -1592,30 +1624,21 @@ impl BlipTuiApp {
                     style_cell(colors.muted, false),
                 ));
             }
-            cols_data.push((
-                format!("{iface_col:<12}  "),
-                style_cell(colors.accent, false),
-            ));
+            cols_data.push((format!("{iface_col}  "), style_cell(colors.accent, false)));
             if show_vpn {
-                cols_data.push((format!("{vpn_col:<6}  "), style_cell(colors.accent, false)));
+                cols_data.push((format!("{vpn_col}  "), style_cell(colors.accent, false)));
             }
 
-            let prefix_w: usize = cols_data.iter().map(|(s, _)| s.chars().count()).sum();
+            let prefix_w: usize = cols_data.iter().map(|(s, _)| s.width()).sum();
             let max_isp_w = (inner.width as usize).saturating_sub(prefix_w);
-            let disp_isp_loc = if max_isp_w > 1 && disp_isp_loc_raw.chars().count() > max_isp_w {
-                let ell = if use_unicode() { "…" } else { "..." };
-                let ell_w = ell.chars().count();
-                let cut: String = disp_isp_loc_raw
-                    .chars()
-                    .take(max_isp_w.saturating_sub(ell_w))
-                    .collect();
-                format!("{cut}{ell}")
-            } else {
-                disp_isp_loc_raw
-            };
+            let disp_isp_loc = cell_text(
+                &disp_isp_loc_raw,
+                max_isp_w,
+                if use_unicode() { "…" } else { "..." },
+            );
             cols_data.push((disp_isp_loc, style_cell(colors.white, selected)));
 
-            let used_w: usize = cols_data.iter().map(|(s, _)| s.chars().count()).sum();
+            let used_w: usize = cols_data.iter().map(|(s, _)| s.width()).sum();
             let mut spans: Vec<Span<'static>> = cols_data
                 .into_iter()
                 .map(|(s, st)| Span::styled(s, st))
@@ -2002,34 +2025,112 @@ pub fn run_tui(
     )
     .map_err(|e| io::Error::other(e.to_string()))?;
 
+    // Keep restoration active even if setup, rendering, or polling fails.
+    struct ScreenGuard;
+    impl Drop for ScreenGuard {
+        fn drop(&mut self) {
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+            let _ = disable_raw_mode();
+        }
+    }
+    #[cfg(windows)]
+    let _input = crate::windows::ConsoleMode::interactive_input();
     enable_raw_mode()?;
+    let _screen = ScreenGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = (|| -> io::Result<()> {
-        loop {
-            let size = terminal.size()?;
-            app.poll_background(size.width, size.height);
-            terminal.draw(|f| app.render(f))?;
+    loop {
+        let size = terminal.size()?;
+        app.poll_background(size.width, size.height);
+        terminal.draw(|f| app.render(f))?;
 
-            if event::poll(Duration::from_millis(80))? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press && app.handle_key(key.code) {
+        if event::poll(Duration::from_millis(80))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    if (key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('c' | 'C')))
+                        || key.code == KeyCode::Char('\x03')
+                    {
+                        app.runner.cancel();
+                        return Ok(130);
+                    }
+                    if app.handle_key(key.code) {
+                        app.runner.cancel();
                         break;
                     }
                 }
             }
-            app.tick = app.tick.wrapping_add(1);
         }
-        Ok(())
-    })();
-
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-
-    res?;
+        app.tick = app.tick.wrapping_add(1);
+    }
     Ok(0)
+}
+
+#[cfg(all(windows, test))]
+mod windows_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    #[test]
+    fn resizes_keys_and_cancel_race() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = BlipTuiApp::new(
+            dir.path().join("测速.db"),
+            0,
+            true,
+            false,
+            "default".into(),
+            false,
+            ExplicitPrefs::default(),
+        )
+        .unwrap();
+        for (w, h) in [(80, 24), (82, 27), (120, 35), (64, 20), (100, 30)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|frame| app.render(frame)).unwrap();
+            let screen: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            if w < 80 {
+                assert!(screen.contains("Terminal window too small"));
+            } else {
+                if w == 80 {
+                    assert!(screen.contains("LAN      : ░░░.░░░.░░░.░░░"));
+                    assert!(screen.contains("speed.cloudflare.com"));
+                    assert!(!screen.contains("cloudflare.com (A"));
+                }
+                for label in ["LATENCY", "DOWNLOAD", "UPLOAD", "TEST HISTORY", "Quit"] {
+                    assert!(screen.contains(label), "{w}x{h}: {label} missing: {screen}");
+                }
+            }
+        }
+        for c in ['s', 'p', 'c', 't'] {
+            assert!(!app.handle_key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.size_idx, 1);
+        assert!(!app.privacy);
+        assert_eq!(app.theme, "catppuccin");
+        assert_eq!(app.trends_mode, TrendsMode::Latency);
+        app.testing = true;
+        let (tx, rx) = mpsc::channel();
+        app.test_rx = Some(rx);
+        tx.send(Ok(TestResult {
+            ping_ms: 1.,
+            down_mbps: 1.,
+            up_mbps: 1.,
+            actual_down_mb: 25.,
+            actual_up_mb: 10.,
+        }))
+        .unwrap();
+        app.handle_key(KeyCode::Esc);
+        app.poll_background(80, 24);
+        assert_eq!(app.store.count().unwrap(), 0);
+        assert!(!app.testing);
+        assert!(app.handle_key(KeyCode::Char('q')));
+    }
 }

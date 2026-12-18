@@ -373,7 +373,7 @@ pub fn detect_install_channel() -> String {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        let text = exe.to_string_lossy();
+        let text = exe.to_string_lossy().replace('\\', "/");
         if text.contains("/Cellar/") || text.contains("/homebrew/") || text.contains("/linuxbrew/")
         {
             return "homebrew".to_string();
@@ -395,6 +395,9 @@ pub fn detect_install_channel() -> String {
 }
 
 pub fn upgrade_command(channel: &str) -> String {
+    if cfg!(windows) {
+        return format!("explorer.exe {RELEASES_URL}");
+    }
     match channel {
         "standalone" => format!("curl -fsSL {RELEASES_URL}/latest/download/install.sh | bash"),
         "homebrew" => "brew upgrade blip-speedtest".to_string(),
@@ -452,6 +455,9 @@ pub fn release_notes_enabled() -> bool {
 }
 
 pub fn copy_to_clipboard(text: &str) -> bool {
+    #[cfg(windows)]
+    let cmds: &[(&str, &[&str])] = &[("clip.exe", &[])];
+    #[cfg(not(windows))]
     let cmds: &[(&str, &[&str])] = &[
         ("pbcopy", &[]),
         ("wl-copy", &[]),
@@ -479,6 +485,10 @@ pub fn copy_to_clipboard(text: &str) -> bool {
     false
 }
 
+#[cfg(windows)]
+pub use crate::windows::open_release as open_url;
+
+#[cfg(not(windows))]
 pub fn open_url(url: &str) -> bool {
     let opener = if cfg!(target_os = "macos") {
         "open"

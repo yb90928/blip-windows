@@ -1,6 +1,36 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub const MIN_TERMINAL: (u16, u16) = if cfg!(windows) { (80, 24) } else { (82, 27) };
+
+/// Fit text into terminal cells, not bytes or Unicode scalar counts.
+pub fn cell_text(text: &str, width: usize, suffix: &str) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let suffix = if suffix.width() <= width { suffix } else { "" };
+    let mut left = width - suffix.width();
+    let mut out = String::new();
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if w > left {
+            break;
+        }
+        left -= w;
+        out.push(c);
+    }
+    out.push_str(suffix);
+    out
+}
+
+pub fn cell_pad(text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let mut s = cell_text(text, width, "");
+    s.push_str(&" ".repeat(width.saturating_sub(s.width())));
+    s
+}
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const UNICODE_LOGO_DOTS: [&str; 4] = ["·", "▪", "■", "▪"];
@@ -376,12 +406,7 @@ pub fn render_sparkline_live(vals: &[f64], peak: Option<f64>, floor: f64) -> Str
     render_sparkline_inner(vals, peak, floor, true)
 }
 
-fn render_sparkline_inner(
-    vals: &[f64],
-    peak: Option<f64>,
-    floor: f64,
-    pad_end: bool,
-) -> String {
+fn render_sparkline_inner(vals: &[f64], peak: Option<f64>, floor: f64, pad_end: bool) -> String {
     if vals.is_empty() {
         return String::new();
     }

@@ -8,8 +8,8 @@ use clap::{ArgAction, Parser, ValueEnum};
 use serde::Serialize;
 
 use crate::constants::{
-    build_logo_lines, format_edge_node, render_thick_bar, split_legacy_iface_vpn, to_ascii,
-    SIZE_PRESETS, VERSION,
+    build_logo_lines, cell_pad, cell_text, format_edge_node, mask_iface, render_thick_bar,
+    split_legacy_iface_vpn, to_ascii, SIZE_PRESETS, VERSION,
 };
 use crate::engine::{SpeedTestRunner, TestError, TestPhase};
 use crate::history::HistoryStore;
@@ -50,7 +50,7 @@ pub struct CliArgs {
     #[arg(
         short = 'c',
         long = "copy",
-        help = "Copy the upgrade command to the clipboard (implies --check-update)"
+        help = "Copy the upgrade command (Windows: open upstream Releases) to the clipboard"
     )]
     pub copy: bool,
 
@@ -341,7 +341,8 @@ pub fn format_csv_result(
     up_mb: f64,
     profile: &ProfileFields,
 ) -> String {
-    let header = "tested_at,ping_ms,download_mbps,upload_mbps,down_mb,up_mb,isp,location,ip,iface,vpn,edge";
+    let header =
+        "tested_at,ping_ms,download_mbps,upload_mbps,down_mb,up_mb,isp,location,ip,iface,vpn,edge";
     let row = [
         csv_escape(tested_at),
         format!("{:.1}", ping_ms),
@@ -412,7 +413,27 @@ pub fn run_cli_test(
         ));
     }
 
-    runner.fetch_network_meta();
+    let cancel_runner = runner.clone();
+    let _ = ctrlc::set_handler(move || cancel_runner.cancel());
+    let meta_runner = runner.clone();
+    let (meta_tx, meta_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        meta_runner.fetch_network_meta();
+        let _ = meta_tx.send(());
+    });
+    while matches!(
+        meta_rx.recv_timeout(Duration::from_millis(80)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ) {
+        if runner.is_cancelled() {
+            if is_json {
+                println!("{}", serde_json::json!({"ok":false,"error":"cancelled"}));
+            } else {
+                eprintln!("Test cancelled - nothing saved");
+            }
+            return 130;
+        }
+    }
     let meta = format_profile_fields(&runner, privacy);
 
     if is_pretty {
@@ -443,11 +464,6 @@ pub fn run_cli_test(
             );
         }
     }
-
-    let cancel_runner = runner.clone();
-    let _ = ctrlc::set_handler(move || {
-        cancel_runner.cancel();
-    });
 
     let (tx, rx) = mpsc::channel();
     let worker_runner = runner.clone();
@@ -528,6 +544,11 @@ pub fn run_cli_test(
 
     out.clear_inline();
 
+    let test_result = if runner.is_cancelled() {
+        Err(TestError::Cancelled)
+    } else {
+        test_result
+    };
     let res = match test_result {
         Ok(r) => r,
         Err(TestError::Cancelled) => {
@@ -591,10 +612,10 @@ pub fn run_cli_test(
         }
     }
 
-    if save_history {
+    let saved = if save_history {
         let st = runner.snapshot();
-        if let Ok(store) = HistoryStore::open(db_path) {
-            let _ = store.save(
+        match HistoryStore::open(db_path).and_then(|store| {
+            store.save(
                 res.ping_ms,
                 res.down_mbps,
                 res.up_mbps,
@@ -606,9 +627,17 @@ pub fn run_cli_test(
                 res.actual_down_mb,
                 res.actual_up_mb,
                 &st.colo_display,
-            );
+            )
+        }) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("blip: history not saved: {e}");
+                false
+            }
         }
-    }
+    } else {
+        false
+    };
 
     let final_meta = format_profile_fields(&runner, privacy);
     let tested_at = Local::now().format("%Y-%m-%d %H:%M").to_string();
@@ -620,8 +649,8 @@ pub fn run_cli_test(
                 "version": VERSION,
                 "tested_at": tested_at,
                 "privacy_mode": privacy,
-                "saved": save_history,
-                "db_path": if save_history { Some(db_path.to_string_lossy().to_string()) } else { None },
+                "saved": saved,
+                "db_path": if saved { Some(db_path.to_string_lossy().to_string()) } else { None },
                 "ping_ms": (res.ping_ms * 10.0).round() / 10.0,
                 "download_mbps": (res.down_mbps * 100.0).round() / 100.0,
                 "upload_mbps": (res.up_mbps * 100.0).round() / 100.0,
@@ -688,13 +717,10 @@ pub fn run_cli_test(
     for (lbl, val, col) in summary_lines {
         let prefix = format!(" {lbl:<9}: ");
         let max_val_w = (box_w - 2).saturating_sub(prefix.len());
-        let disp_val = if val.chars().count() <= max_val_w {
-            val
-        } else {
-            let cut: String = val.chars().take(max_val_w.saturating_sub(3)).collect();
-            format!("{cut}...")
-        };
-        let pad = " ".repeat(max_val_w.saturating_sub(disp_val.chars().count()));
+        let disp_val = cell_text(&val, max_val_w, "...");
+        let pad = " ".repeat(
+            max_val_w.saturating_sub(unicode_width::UnicodeWidthStr::width(disp_val.as_str())),
+        );
         println!(
             "{}{}{}{}{}",
             out.style("│", &["accent"]),
@@ -706,12 +732,12 @@ pub fn run_cli_test(
     }
     println!("{}", out.style(&bot_border, &["accent"]));
 
-    if save_history {
+    if saved {
         out.log(&out.style(
             &format!("● Saved result to {}", db_path.display()),
             &["down"],
         ));
-    } else {
+    } else if !save_history {
         out.log(&out.style("● Skipped saving (--no-save)", &["muted"]));
     }
 
@@ -856,9 +882,17 @@ pub fn run_cli_history(
     let use_color = is_tty && !no_color && std::env::var("NO_COLOR").is_err() && !as_json;
     let out = CliPrinter::new(use_color, is_tty, theme);
 
-    let all_rows = HistoryStore::open(db_path)
-        .and_then(|s| s.fetch_all())
-        .unwrap_or_default();
+    let all_rows = match HistoryStore::open(db_path).and_then(|s| s.fetch_all()) {
+        Ok(rows) => rows,
+        Err(e) => {
+            if as_json {
+                println!("{}", serde_json::json!({"ok":false,"error":e.to_string()}));
+            } else {
+                eprintln!("blip: cannot read history: {e}");
+            }
+            return 1;
+        }
+    };
     let shown_rows = if limit > 0 {
         &all_rows[..all_rows.len().min(limit)]
     } else {
@@ -902,11 +936,7 @@ pub fn run_cli_history(
         .map(|r| {
             let (clean_iface, clean_vpn) = split_legacy_iface_vpn(&r.iface, &r.vpn);
             if privacy {
-                let disp_iface = if let Some((prefix, _)) = clean_iface.split_once(" (") {
-                    format!("{prefix} (░░░)")
-                } else {
-                    clean_iface
-                };
+                let disp_iface = mask_iface(&clean_iface);
                 FormattedRow {
                     id: r.id,
                     tested_at: r.tested_at.clone(),
@@ -1014,13 +1044,9 @@ pub fn run_cli_history(
 
     for item in &formatted {
         let size_str = format!("{:.0}/{:.0}M", item.down_mb, item.up_mb);
-        let iface_str: String = item.iface.chars().take(14).collect();
-        let vpn_str: String = item.vpn.chars().take(8).collect();
-        let mut isp_loc = format!("{} ({})", item.isp, item.location);
-        if isp_loc.chars().count() > 30 {
-            let cut: String = isp_loc.chars().take(27).collect();
-            isp_loc = format!("{cut}...");
-        }
+        let iface_str = cell_pad(&item.iface, 14);
+        let vpn_str = cell_pad(&item.vpn, 8);
+        let isp_loc = cell_text(&format!("{} ({})", item.isp, item.location), 30, "...");
         println!(
             "{}  {}  {}  {}  {}  {}  {}  {}  {}",
             out.style(&format!("{:>4}", item.id), &["muted"]),
@@ -1032,8 +1058,8 @@ pub fn run_cli_history(
             ),
             out.style(&format!("{:>6.2} Mbps", item.upload_mbps), &["up", "bold"]),
             out.style(&format!("{size_str:>7}"), &["muted"]),
-            out.style(&format!("{iface_str:<14}"), &["accent"]),
-            out.style(&format!("{vpn_str:<8}"), &["accent"]),
+            out.style(&iface_str, &["accent"]),
+            out.style(&vpn_str, &["accent"]),
             out.style(&isp_loc, &["white"]),
         );
     }

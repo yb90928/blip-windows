@@ -306,9 +306,25 @@ fn test_cli_format_flags_and_formatters() {
         server: "speed.cloudflare.com".to_string(),
         protocol: "HTTP/1.1".to_string(),
     };
-    let csv_out = format_csv_result("2026-12-16 02:20", 14.2, 245.67, 89.12, 25.0, 10.0, &profile);
+    let csv_out = format_csv_result(
+        "2026-12-16 02:20",
+        14.2,
+        245.67,
+        89.12,
+        25.0,
+        10.0,
+        &profile,
+    );
     let lines: Vec<&str> = csv_out.lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("tested_at,ping_ms,download_mbps,upload_mbps"));
     assert!(lines[1].contains("\"Acme \"\"Fiber\"\" ISP\",\"City, CC\""));
+}
+
+#[test]
+fn cjk_terminal_width() {
+    use crate::constants::{cell_pad, cell_text};
+    assert_eq!(cell_text("以太网 2", 5, "…"), "以太…");
+    assert_eq!(cell_pad("校园网", 7), "校园网 ");
+    assert_eq!(cell_pad("以太网", 3), "以 ");
 }
