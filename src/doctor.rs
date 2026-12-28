@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -55,11 +55,10 @@ fn check_terminal() -> (&'static str, String) {
     }
     match crossterm::terminal::size() {
         Ok((cols, rows)) => {
-            let (min_w, min_h) = crate::constants::MIN_TERMINAL;
-            if cols < min_w || rows < min_h {
+            if cols < 80 || rows < 24 {
                 (
                     "warn",
-                    format!("TERM={term} · {cols}x{rows} (TUI needs at least {min_w}x{min_h})"),
+                    format!("TERM={term} · {cols}x{rows} (TUI needs at least 80x24)"),
                 )
             } else {
                 ("ok", format!("TERM={term} · {cols}x{rows}"))
@@ -84,7 +83,7 @@ fn check_unicode() -> (&'static str, String) {
 }
 
 fn check_tls() -> (&'static str, String) {
-    ("ok", "rustls + webpki-roots bundled".to_string())
+    crate::tls::doctor_check()
 }
 
 fn check_dns(host: &str) -> (&'static str, String) {
@@ -103,7 +102,7 @@ fn check_dns(host: &str) -> (&'static str, String) {
 }
 
 fn check_endpoint() -> (&'static str, String) {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::tls::agent_builder()
         .timeout(Duration::from_secs(5))
         .user_agent(USER_AGENT_BROWSER)
         .build();
@@ -118,7 +117,7 @@ fn check_endpoint() -> (&'static str, String) {
         Ok(resp) => {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             let status = resp.status();
-            let _ = std::io::copy(&mut resp.into_reader(), &mut std::io::sink());
+            let _ = std::io::copy(&mut resp.into_reader().take(4096), &mut std::io::sink());
             (
                 "ok",
                 format!("speed.cloudflare.com HTTP {status} ({ms:.0} ms)"),

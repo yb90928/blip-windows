@@ -61,8 +61,12 @@ fn test_cli_subprocess_modes() {
     assert_eq!(hist["ok"], true);
     assert_eq!(hist["total_runs"], 1);
     assert_eq!(hist["privacy_mode"], true);
-    assert_eq!(hist["runs"][0]["ip"], "░░░.░░░.░░░.░░░");
-    assert_eq!(hist["runs"][0]["vpn"], "░░░");
+    assert_eq!(hist["db_path"], serde_json::Value::Null);
+    assert_eq!(hist["runs"][0]["ip"], serde_json::Value::Null);
+    assert_eq!(hist["runs"][0]["vpn"], serde_json::Value::Null);
+    assert_eq!(hist["runs"][0]["server"], serde_json::Value::Null);
+    assert_eq!(hist["runs"][0]["isp"], serde_json::Value::Null);
+    assert_eq!(hist["runs"][0]["iface"], "Wi-Fi");
 
     let out = command()
         .args(["--history", "--no-unicode", "--no-color", "--db"])
@@ -72,6 +76,75 @@ fn test_cli_subprocess_modes() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.is_ascii(), "expected pure ASCII output, got: {text}");
+
+    // Verify --export (JSON privacy ON) and --history --md
+    let json_export = dir.path().join("out.json");
+    let out = command()
+        .args(["--export"])
+        .arg(&json_export)
+        .args(["--privacy", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let exported: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json_export).unwrap()).unwrap();
+    assert_eq!(exported["count"], 1);
+    assert_eq!(exported["privacy_mode"], true);
+    assert_eq!(exported["results"][0]["ip"], serde_json::Value::Null);
+
+    let out = command()
+        .args(["--history", "0", "--md", "--privacy", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let md_text = String::from_utf8_lossy(&out.stdout);
+    assert!(md_text.contains("# `blip` Speed Test Export"));
+    assert!(md_text.contains("`******`"));
+
+    let blip_home = dir.path().join("blip_home");
+    std::fs::create_dir_all(&blip_home).unwrap();
+
+    // Uncached offline --list-servers returns only built-in Cloudflare Anycast
+    let out = command()
+        .env("BLIP_HOME", &blip_home)
+        .args(["--list-servers", "--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let uncached: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(uncached["count"].as_u64().unwrap(), 1);
+    assert_eq!(uncached["servers"][0]["id"], "cloudflare");
+
+    // Seed signed verified registry into isolated BLIP_HOME and query --country DE
+    std::fs::write(
+        blip_home.join("verified_servers.json"),
+        include_bytes!("../docs/registry/servers.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        blip_home.join("verified_servers.json.sig"),
+        include_bytes!("../docs/registry/servers.json.sig"),
+    )
+    .unwrap();
+    let out = command()
+        .env("BLIP_HOME", &blip_home)
+        .args(["--list-servers", "--offline", "--country", "DE", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let srvs: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(srvs["count"].as_u64().unwrap() >= 1);
+
+    let out = command().arg("--install-desktop").output().unwrap();
+    assert!(out.status.success());
+
+    let out = command()
+        .args(["--server", "no-such-server-xyz", "--cli", "--offline"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 }
 
 #[cfg(windows)]
@@ -86,6 +159,7 @@ fn windows_bom_config_and_paths() {
         std::process::Command::new(env!("CARGO_BIN_EXE_blip"))
             .env("BLIP_CONFIG", &config)
             .env("BLIP_HOME", &root)
+            .env("BLIP_UPDATE_FAKE_CHANNEL", "standalone")
             .env("BLIP_UPDATE_FAKE_LATEST", "v1.0.0")
             .args(args)
             .output()

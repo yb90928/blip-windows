@@ -1,4 +1,4 @@
-.TH BLIP 1 "2026-12-16" "blip @VERSION@" "User Commands"
+.TH BLIP 1 "2026-12-20" "blip @VERSION@" "User Commands"
 .SH NAME
 blip \- fast, self-contained terminal bandwidth & latency monitor
 .SH SYNOPSIS
@@ -23,7 +23,15 @@ to inspect saved runs, or
 .B \-\-doctor
 to diagnose runtime and network health.
 .PP
-Speed tests measure latency, download throughput, and upload throughput against
+Speed tests measure idle latency (median, min, max, and jitter), idle and
+loaded packet loss (RFC 5389 UDP STUN on Cloudflare with automatic native
+Windows
+.B IcmpSendEcho
+/ Unix
+.B ping
+ICMP and HTTP fallback), loaded latency (bufferbloat during download and upload
+with saturation confidence checks), download throughput, and upload throughput
+against
 .B speed.cloudflare.com
 and automatically fall back to alternative endpoints if Cloudflare returns an
 HTTP 403 or WAF block.
@@ -39,11 +47,21 @@ Print version information and exit.
 .B \-\-man
 Print this roff manual page to standard output and exit.
 .TP
+.B \-\-changelog
+Print the release changelog (supports
+.BR \-\-json )
+and exit.
+.TP
 .B \-\-check\-update
-Check GitHub Releases for a newer stable version and exit.
+Check GitHub Releases for a newer stable version, show release notes when
+available, and exit.
 .TP
 .BR \-c ", " \-\-copy
 Copy the upgrade command to the clipboard (implies
+.BR \-\-check\-update ).
+.TP
+.B \-\-open
+Open the GitHub Release page in the default browser (implies
 .BR \-\-check\-update ).
 .TP
 .B \-\-no\-update\-check
@@ -82,15 +100,52 @@ saved test runs from SQLite to standard output (default:
 pass
 .B 0
 for all runs).
+Filterable by server ID or edge node IATA with
+.BR \-\-server .
+.TP
+.BI \-\-unit " UNIT"
+Speed display unit for
+.BR \-\-history :
+.B mbps
+(fixed Mbps) or
+.B auto
+(Kbps / Mbps / Gbps / Tbps). Overrides the saved TUI preference.
 .TP
 .BR \-s ", " \-\-size " " \fIMB\fR
-Select the download payload preset in megabytes:
+Select the test preset (legacy MB alias):
 .B 25
-(default: 25 MB down / 10 MB up),
+(Quick: 4s/phase),
 .B 50
-(50 MB down / 20 MB up), or
+(Standard, default: 8s/phase), or
 .B 100
-(100 MB down / 25 MB up).
+(Extended: 12s/phase).
+.TP
+.BI \-\-duration " SECS"
+Target duration per transfer phase in seconds (2\-60; overrides preset).
+.TP
+.BI \-\-streams " N"
+Parallel TCP streams per phase (1\-16; default: adaptive auto-scaling from 2 to 16 streams).
+.TP
+.BI \-\-max\-bytes " MB"
+Hard transfer ceiling per phase in megabytes (10\-10000). Without this flag,
+links >=1 Gbps auto-stretch up to 10000 MB per phase and display an inline
+notice pointing to
+.BR \-\-max\-bytes .
+.TP
+.BI \-\-plan " DOWN[/UP]"
+Expected ISP plan speed in Mbps (e.g.,
+.B 300
+or
+.BR 300/100 )
+for Waveform-aligned >=75% bufferbloat saturation verification.
+.TP
+.B \-\-bufferbloat
+Run extended bufferbloat soak test (12s+/phase, 100ms loaded probes, full
+med/mean/p95/max latency stats, and local gateway diagnosis).
+.TP
+.B \-\-explain
+Print plain-English metric glossary, blip Score thresholds, and formulas, then
+exit.
 .TP
 .BR \-p ", " \-\-privacy
 Enable Privacy Mode: redact ISP, location, public/LAN IP, interface device
@@ -130,29 +185,252 @@ Force ANSI colors off or on, overriding terminal auto-detection and
 .TP
 .BR \-\-no\-unicode " / " \-\-unicode
 Force ASCII or Unicode box-drawing, bars, sparklines, and glyphs.
+.TP
+.BI \-\-server " VALUE"
+Select a test server by name, hostname, ID, or HTTP(S) URL (default:
+.BR cloudflare ).
+When combined with
+.BR \-\-history ,
+filters saved runs and summary stats by server ID or edge node IATA
+(case-insensitive).
+.TP
+.BI \-\-server\-kind " KIND"
+Protocol for ad-hoc or custom
+.B \-\-server
+URLs:
+.BR auto " (default: probes " /__blip ", " /empty.php ", then static HTTP),"
+.BR http ", " librespeed ", or " blip .
+.TP
+.BI \-\-up\-url " URL"
+Explicit upload endpoint URL for custom or static HTTP servers.
+.TP
+.BI \-\-ping\-url " URL"
+Explicit ping/latency probe URL for custom servers.
+.TP
+.B \-\-download\-only
+Skip the upload phase (automatic for static HTTP URLs without
+.BR \-\-up\-url ;
+emits
+.B upload_mbps: null
+in JSON output).
+.TP
+.BI \-\-server\-token " TOKEN"
+Bearer /
+.B X\-Blip\-Token
+authentication token for protected custom or
+.B blip \-\-serve
+endpoints (alias:
+.BR \-\-token ,
+overrides
+.BR BLIP_SERVER_TOKEN ).
+.TP
+.B \-\-fastest
+Geo-aware parallel probe of up to 12 verified candidate servers (Cloudflare,
+pinned nodes, and same-country/same-continent mirrors, or scoped by
+.BR \-\-country )
+that automatically runs against the lowest-RTT healthy node.
+Conflicts with
+.BR \-\-server .
+.TP
+.B \-\-include\-community
+Include community LibreSpeed nodes in
+.B \-\-fastest
+auto-selection.
+.TP
+.B \-\-include\-custom
+Include user-defined custom servers in
+.B \-\-fastest
+auto-selection.
+.TP
+.BI \-\-expect\-edge " IATA"
+Warn on standard error and set
+.B edge_matched
+to
+.B false
+in JSON output if the returned edge node IATA code differs from
+.I IATA
+(for example,
+.BR BOM ).
+Useful for detecting Anycast route shifts in cron runs without breaking JSON on
+standard output.
+.TP
+.BI \-\-country " COUNTRY"
+Select a test server by country code or name (e.g.,
+.BR BE ", " DE ", " Germany ).
+.TP
+.B \-\-list\-servers
+List available test servers (supports
+.BR \-\-trusted\-only ", " \-\-all ", " \-\-ping ", " \-\-country ", and " \-\-json )
+and exit.
+.TP
+.BR \-\-trusted\-only " / " \-\-all
+Show only
+.B verified
+and
+.B custom
+servers or all servers (including
+.B community
+LibreSpeed nodes) in
+.BR \-\-list\-servers .
+.TP
+.B \-\-ping
+Probe live RTT latency for listed servers in
+.BR \-\-list\-servers .
+.TP
+.BI \-\-sort " FIELD"
+Sort order for
+.BR \-\-list\-servers :
+.BR default ", " rtt " (ascending, implies " \-\-ping "), " country ", or " name .
+.TP
+.B \-\-server\-add
+Atomically add or update a custom server in
+.I ~/.blip/config.json
+(preserving all other keys; use with
+.BR \-\-name ", " \-\-url ,
+and optional
+.BR \-\-id ", " \-\-country ", " \-\-capacity ", " \-\-server\-kind ", " \-\-up\-url ", " \-\-ping\-url ", " \-\-server\-token ).
+.TP
+.BI \-\-server\-remove " ID_OR_NAME"
+Remove a custom server from
+.I ~/.blip/config.json
+by ID or name.
+.TP
+.BR \-\-server\-pin " / " \-\-server\-unpin " " \fIID\fR
+Pin or unpin a favorite server ID to the top of
+.B [G]
+and
+.B \-\-list\-servers
+(stored in SQLite preferences).
+.TP
+.BI \-\-ca\-cert " PATH"
+Path to a custom PEM CA certificate bundle added alongside the OS system trust store and bundled
+.B webpki\-roots
+(overrides
+.B BLIP_CA_CERT
+and
+.BR SSL_CERT_FILE ).
+.TP
+.B \-\-serve
+Start the built-in plain HTTP/1.1 keep-alive speed-test server
+.RB ( /__blip ", " /__ping ", " /__down ", " /__up ).
+Launches an interactive TUI monitor when attached to a terminal, or headless
+structured logging with
+.B \-\-cli
+and/or
+.BR \-\-json .
+.TP
+.BI \-\-bind " ADDR[:PORT]"
+Bind address for
+.B \-\-serve
+(default:
+.BR 127.0.0.1:5210 ;
+bare IPs such as
+.B 0.0.0.0
+or a Tailscale IP
+.B 100.x.y.z
+automatically attach
+.B \-\-port
+or
+.BR 5210 ).
+.TP
+.BI \-\-port " PORT"
+Override the listen port for
+.B \-\-serve
+(1\-65535, default:
+.BR 5210 ).
+.TP
+.B \-\-lan
+Shorthand for
+.B \-\-bind 0.0.0.0:<port>
+for LAN and Tailscale/VPN access (conflicts with
+.BR \-\-bind ).
+.TP
+.BI \-\-token " SECRET"
+Constant-time verified
+.B Authorization: Bearer
+or
+.B X\-Blip\-Token
+authentication token for
+.B \-\-serve
+(overrides the default auto-generated 4-character case-insensitive pairing code and
+.BR BLIP_SERVER_TOKEN )
+or for client mode with
+.BR \-\-server .
+.TP
+.B \-\-no\-auth
+Disable token authentication on
+.B \-\-serve
+for automated scripts or isolated CI environments (conflicts with
+.BR \-\-token ).
+.TP
+.BI \-\-max\-connections " N"
+Maximum concurrent client connections for
+.B \-\-serve
+(1\-256, default:
+.BR 32 ).
+.TP
+.BI \-\-max\-request\-mb " MB"
+Maximum payload size per
+.B GET /__down
+or
+.B POST /__up
+request in
+.B \-\-serve
+(10\-2000, default:
+.BR 500 ).
+.TP
+.B \-\-install\-desktop
+Install a Linux
+.I .desktop
+application menu entry and exit.
+.TP
+.B \-\-uninstall\-desktop
+Remove the Linux
+.I .desktop
+application menu entry and exit.
 .SH TUI KEYBINDINGS
 The interactive TUI requires a terminal of at least
-.B 82x27
+.B 80x24
 characters.
 .TP
 .B R
 Start a new speed test (ignored if a test is already running); in the update
 popup, remind on next launch.
 .TP
+.B B
+Start a bufferbloat soak test with local gateway diagnosis (marked with a
+diamond icon in history and run details).
+.TP
 .B S
-Cycle payload preset
-.RB ( 25\ MB " -> " 50\ MB " -> " 100\ MB ).
+Cycle test duration preset
+.RB ( Quick\ (4s) " -> " Standard\ (8s) " -> " Extended\ (12s) ).
 .TP
 .B Up / Down
-Browse saved runs in the test history table.
+Browse saved runs in the HISTORY table.
+.TP
+.B o / O
+Cycle the active sort column or reverse sort direction in HISTORY.
+.TP
+.B f / / / Ctrl+F
+Filter HISTORY (free text,
+.B #id
+jump, or scoped
+.B @field:value
+with Tab autocomplete and
+.B : = ; space
+separators).
+.TP
+.B E
+Open the two-step Export Preview modal (CSV, JSON, or Markdown tabs with
+syntax coloring, scope selector, privacy toggle, save, and clipboard copy).
 .TP
 .B Enter
 Open the full run-details modal
 .RB ( Esc ", " Enter ", " Q ", or " C " to close; "
-.BR Left / Right " or " Up / Down " to step between runs)."
+.BR Left / Right " or " Up / Down " to step between runs; " E " to export)."
 .TP
 .B Esc
-Cancel a running test, or close an open modal.
+Cancel a running test, close an open modal, or dismiss a failed live row.
 .TP
 .B U
 Open the upgrade modal when a newer release is available, or show update
@@ -165,18 +443,77 @@ and Latency & Jitter
 .RB ( P / J ).
 .TP
 .B C
-Cycle the active color theme in the main view; copy the upgrade command in the
-update popup.
+Cycle the active color theme in the main view (10 built-in themes); copy the
+upgrade command in the update popup.
+.TP
+.B N
+Cycle glyph mode
+.RB ( Unicode " / " Nerd\ Font " / " ASCII ).
+.TP
+.B W
+Cycle text weight
+.RB ( Crisp " / " Soft " / " Light ).
+.TP
+.B M
+Toggle speed display units between fixed
+.B Mbps
+and
+.B Auto
+.RB ( Kbps " / " Mbps " / " Gbps " / " Tbps ;
+persisted in history preferences and respected by
+.BR \-\-history ).
+.TP
+.B G
+Open the Server Picker modal with live background RTT probes, trust badges
+.RB ( verified / custom / community ),
+.B /
+filter mode,
+.B o / O
+sorting (starts with RTT asc, then Country, Name, Default),
+.B F
+fastest auto-pick,
+.B * / P
+pin favorites,
+.B V
+Trusted-Only vs All view, and
+.B A / E / D
+inline custom server editor (with
+.B Ctrl+T
+live probe).
 .TP
 .B P
 Toggle Privacy Mode.
 .TP
 .B D
-Delete the selected run from SQLite history.
+Delete the selected run from SQLite history (with confirmation prompt).
+.TP
+.B ?
+Open the tabbed Help & Guide modal (Keys, Metrics, Tips & CLI).
 .TP
 .B Q
 Quit
 .BR blip .
+.PP
+In
+.B blip \-\-serve
+TUI monitor mode:
+.B Up/Down
+.RB ( k/j "), " PgUp/PgDn ", " Home/End " (" g/G )
+scroll the bounded 2,000-row request log (with automatic
+.B PAUSED
+scroll-lock when scrolled down and
+.B Home
+to resume live auto-follow),
+.B V
+toggles between smart burst-grouped and raw per-request views,
+.B P
+masks IPs and pairing codes,
+.B M
+toggles speed units,
+.B C
+cycles themes, and
+.B Q / Esc
+stops the server.
 .SH CONFIGURATION
 Optional defaults are read from
 .I ~/.blip/config.json
@@ -187,19 +524,48 @@ Precedence is:
 .PP
 Supported keys:
 .BR size " (25, 50, or 100),"
+.BR duration " (2\-60 seconds),"
+.BR streams " (\(dqauto\(dq or 1\-16),"
+.BR max_bytes " (10\-10000 MB),"
+.BR plan_down_mbps " (0.5\-100000 Mbps),"
+.BR plan_up_mbps " (0.5\-100000 Mbps),"
 .BR privacy " (boolean),"
 .BR color " (boolean),"
 .BR unicode " (boolean),"
 .BR db " (path string),"
+.BR ca_cert " (PEM CA bundle path string),"
 .BR update_interval " (seconds or e.g. \(dq24h\(dq),"
+.BR theme " (theme name),"
+.BR server " (server name, host, ID, or URL),"
+.BR country " (country code or name),"
 and
-.BR theme " (theme name)."
+.BR servers " (array of custom server objects)."
 Unknown or invalid keys are reported on standard error and ignored.
 .SH ENVIRONMENT
 .TP
 .B BLIP_CONFIG
 Override path to
 .IR config.json .
+.TP
+.B BLIP_CA_CERT
+Path to a custom PEM CA certificate bundle (takes precedence over
+.BR SSL_CERT_FILE ).
+.TP
+.B SSL_CERT_FILE
+Standard path to a custom PEM CA certificate bundle (used when
+.B \-\-ca\-cert
+and
+.B BLIP_CA_CERT
+are unset).
+.TP
+.B BLIP_SERVER_TOKEN
+Default bearer /
+.B X\-Blip\-Token
+auth token for protected custom or
+.B blip \-\-serve
+endpoints when
+.B \-\-server\-token
+is not passed.
 .TP
 .B BLIP_THEME
 Override the color theme name.
@@ -225,10 +591,19 @@ Disable ANSI color output when set.
 .SH FILES
 .TP
 .I ~/.blip/history.db
-SQLite database storing test results.
+SQLite database storing test results and saved TUI preferences.
 .TP
 .I ~/.blip/config.json
 Optional JSON configuration file.
+.TP
+.I ~/.blip/verified_servers.json
+Cached Ed25519-signed verified global server registry (paired with
+.IR ~/.blip/verified_servers.json.sig ,
+verified on every load via bundled
+.BR ring ).
+.TP
+.I ~/.blip/servers.json
+Cached LibreSpeed community server directory.
 .TP
 .I ~/.blip/update.json
 Cached GitHub Releases update-check state.
@@ -259,6 +634,12 @@ Run a simple speed test for scripts:
 .TP
 View the last 10 saved runs:
 .B blip \-\-history 10
+.TP
+Check for Cloudflare Anycast edge drift in cron (JSON output):
+.B blip \-\-cli \-\-expect\-edge BOM \-\-json
+.TP
+Filter saved history to a specific server or edge node:
+.B blip \-\-history \-\-server BOM
 .TP
 Install or view this manual page directly:
 .B blip \-\-man > ~/.local/share/man/man1/blip.1 && man blip

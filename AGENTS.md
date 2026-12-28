@@ -6,28 +6,40 @@
 - **Crate Stack & Minimal Footprint:**
   - CLI: `clap` (derive)
   - TUI: `ratatui` + `crossterm`
-  - Network/TLS: `ureq` (with `rustls` + `webpki-roots`, no system OpenSSL dependency)
+  - Network/TLS: `ureq` + `rustls` (`rustls-native-certs` OS trust store + `webpki-roots` fallback + custom `--ca-cert` PEM + `ring` Ed25519 registry signature verification, zero OpenSSL)
   - Storage: `rusqlite` with `bundled` SQLite (no system `libsqlite3` dependency)
   - Serialization & Time: `serde`, `serde_json`, `chrono`, `dirs`, `ctrlc`
   - Keep binaries self-contained with zero runtime system library dependencies beyond libc/OS primitives.
 - **Modular `src/` Architecture:**
   - `src/main.rs` — CLI entrypoint, config resolution, mode dispatch
   - `src/constants.rs` — Logos, glyphs, Unicode/ASCII translation, `SIZE_PRESETS`, `IATA_CITIES`, sparkline/progress bar renderers, `colo`/interface helpers
-  - `src/theme.rs` — 8 built-in 256-color palettes + `no_color` fallback
-  - `src/config.rs` — `~/.blip/config.json` (`BLIP_CONFIG`) loader and `CLI > env > config > default` precedence
-  - `src/history.rs` — Thread-safe SQLite `HistoryStore` with idempotent migrations
-  - `src/engine.rs` — `SpeedTestRunner`, Cloudflare/fallback speed test pipeline, macOS/Linux interface & VPN detection
-  - `src/update.rs` — GitHub Releases update checker, `~/.blip/update.json` cache, install channel detection, clipboard/browser helpers
+  - `src/theme.rs` — 10 built-in 256-color palettes + `no_color` fallback
+  - `src/tls.rs` — Centralized `rustls` trust store (OS native CAs + `webpki-roots` fallback + `--ca-cert`/`BLIP_CA_CERT`/`SSL_CERT_FILE` PEM loader) and `ureq::AgentBuilder` helper
+  - `src/bufferbloat.rs` — `blip Score`, suitability ratings, gateway diagnosis, and glossary
+  - `src/export.rs` — CSV/JSON/Markdown export formatters, privacy masking, and atomic writes
+  - `src/config.rs` — `~/.blip/config.json` (`BLIP_CONFIG`) loader, atomic `save_custom_servers` / `upsert_custom_server` / `remove_custom_server`, and `CLI > env > config > default` precedence
+  - `src/history.rs` — Thread-safe SQLite `HistoryStore` with idempotent migrations (stores `pinned_servers` and UI prefs)
+  - `src/serve.rs` — Built-in pure-Rust HTTP/1.1 keep-alive `--serve` server (default `127.0.0.1:5210`, `--lan`, `--port`, auto 4-char pairing code / `--token` / `--no-auth`, connection/size caps, `100 ms` TUI monitor, and headless `--cli`/`--json`)
+  - `src/servers.rs` — Offline Cloudflare fallback, Ed25519-signed verified registry (`~/.blip/verified_servers.json` + `.sig` via `ring`), cached community LibreSpeed catalog (`~/.blip/servers.json`), custom `config.json` servers, DNS Anti-SSRF guard, curated `Link` capacity tiers, smart `auto` URL probing, parallel RTT probes, and geo-aware `--fastest`
+  - `src/engine.rs` — `SpeedTestRunner`, Cloudflare/LibreSpeed/StaticHttp/Blip speed test pipeline, clean `download-only` mode, auto-stretch data-usage tracking, RFC 5389 UDP STUN + loaded packet loss, native Windows `IcmpSendEcho`, saturation guard, macOS/Linux/Windows interface & VPN detection
+  - `src/update.rs` — GitHub Releases update checker, release notes/embedded `CHANGELOG.md` extraction, `~/.blip/update.json` cache, cross-platform install channel detection, clipboard/browser helpers
   - `src/doctor.rs` — `--doctor` runtime, terminal, TLS, DNS, endpoint, SQLite, config, and update cache diagnostics
-  - `src/cli.rs` — Headless `--cli` (`--simple`, `--csv`, `--json`, `--format`), `--history`, and `--check-update` output
-  - `src/tui.rs` — `BlipTuiApp` (`ratatui` + `crossterm` dashboard, modals, and event loop)
-  - `src/tests.rs` — Unit tests (`#[cfg(test)]`)
+  - `src/cli.rs` — Headless `--cli` (`--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--download-only`), `--history`, `--export`, `--list-servers` (`--trusted-only`, `--all`, `--ping`), `--server-add`/`--server-remove`/`--server-pin`/`--server-unpin`, `--changelog`, `--explain`, and `--check-update` (`--copy`, `--open`) output
+  - `src/tui.rs` — `BlipTuiApp` (`ratatui` + `crossterm` dashboard, live-RTT `[G]` Server Picker + inline custom server editor, modals, and event loop)
+  - `src/tests.rs` — Unit & offline mock-HTTP tests (`#[cfg(test)]`)
+  - `registry/` — Curated verified server seed list (`sources.json`) and registry/signing documentation (`README.md`), published daily to GitHub Pages by `scripts/check_server_registry.py` + `.github/workflows/server-registry.yml`
+  - `blip-bench/` — Self-contained 3-Stage Benchmark Suite (`stage1_synthetic.py`, `stage2_netem.py` with `blip --serve` + `2.5 Gbps` `iperf3 -P 16` & `netem` preflight, `stage3_field.py`, `publish_ci_ledger.py` with per-phase timings & `same_runner_baseline`, `README.md`)
+  - `scripts/verify_release.py` — Offline + optional `--live` end-to-end verifier for version/doc parity, all 10 update channels, changelog, and server switching (runs in CI on macOS, Linux, and Windows)
+  - `scripts/bump_version.py` — Single-command release version bumper across `Cargo.toml`, `pyproject.toml`, `npm/blip/package.json`, and `README.md`
 - **Non-Blocking UI & Thread Safety:**
-  - All network I/O (`fetch_network_meta`, `run_test`, `check_for_update`) must run in background `std::thread::spawn` threads and communicate via `Arc<Mutex<...>>` or `std::sync::mpsc` channels.
+  - All network I/O (`fetch_network_meta`, `run_test`, `check_for_update`, server catalog refresh) must run in background `std::thread::spawn` threads and communicate via `Arc<Mutex<...>>` or `std::sync::mpsc` channels.
   - Guard all shared UI/telemetry state in `SpeedTestRunner` with `Arc<Mutex<RunnerState>>` and cancellation with `Arc<AtomicBool>`.
   - Guard all SQLite operations in `HistoryStore` with `Arc<Mutex<Connection>>`.
-- **Supported Platforms:** All features must work across **macOS and Linux** on both **`x86_64` and `aarch64` (`arm64`)** architectures.
-- **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--cli`, `--simple`, `--csv`, `--json`, `--format`, `--history`, `--doctor`, `--check-update`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, `--no-unicode`, and `--db` consistent where applicable).
+- **Supported Platforms:** All features must work across **macOS and Linux** (`x86_64` and `aarch64` / `arm64`) and **Windows** (`x86_64`).
+- **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--cli`, `--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--history`, `--export`, `--list-servers`, `--doctor`, `--check-update`, `--changelog`, `--explain`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, `--no-unicode`, and `--db` consistent where applicable).
+- **Doc & Surface Sync Checklists:**
+  - **TUI / CLI / Preference / Engine Changes:** Update every affected surface in the same PR: `[?]` Help modal (`src/tui.rs`), `man/blip.1`, `README.md`, `docs/methodology.md` (body + Section 6 if engine math changed), `CHANGELOG.md`, and `AGENTS.md`.
+  - **Releases & `picogeeks` Sync:** Use `scripts/bump_version.py <X.Y.Z>`, pass `scripts/verify_release.py` (enforced in CI), regenerate `docs/benchmarks/index.html` when CI benchmarks change, and follow the global `picogeeks-release` skill (including the mandatory `picogeeks` release note after the GitHub tag publishes).
 
 ---
 
@@ -36,13 +48,13 @@
 
 | Role | Default 256-Color | Semantic Role |
 | :--- | :---: | :--- |
-| `accent` | `39` (Electric Sky Blue) | Interface, VPN, Edge Node, borders, active UI accents, signature URL |
-| `down` | `42` (Emerald Green) | Download card, download throughput, download sparkline, active download phase |
-| `up` | `141` (Soft Violet) | Upload card, upload throughput, upload sparkline, active upload phase |
-| `warn` | `214` (Warm Amber) | Latency/Ping card, active ping phase, Privacy Mode alerts, terminal-too-small header, signature heart (`♥`) |
-| `muted` | `244` (Slate Gray) | Field labels, inactive bars, secondary metadata, borders/headers |
-| `select_fg` / `select_bg` | `255` on `237` | Selected row highlight in `TEST HISTORY` |
-| `white` | `255` (Platinum White) | Idle logo, `CONNECTION PROFILE` box border, ISP/Location text |
+| `accent` | `74` (Slate Sky) | Interface, VPN, Edge Node, borders, active UI accents, signature URL |
+| `down` | `114` (Soft Mint) | Download card, download throughput, download sparkline, active download phase |
+| `up` | `140` (Dusty Violet) | Upload card, upload throughput, upload sparkline, active upload phase |
+| `warn` | `179` (Muted Amber) | Latency/Ping card, active ping phase, Privacy Mode alerts, `[B] ◆ Bloat` badges |
+| `muted` | `246` (Slate Gray) | Field labels, inactive bars, secondary metadata, borders/headers |
+| `select_fg` / `select_bg` | `254` on `237` | Selected row highlight in `HISTORY` |
+| `white` | `252` (Soft White) | Idle logo, `CONNECTION PROFILE` box border, ISP/Location text |
 
 ### Branding & Header Signature
 - **Logo:** Compact 5-row ANSI Shadow wordmark (`██╗`, `██║`, `██████╗`, `╚═════╝`) at top-left.
@@ -65,22 +77,22 @@
 ## 3. Layout Architecture & Terminal Resizing
 All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode mode and `BorderType::Plain` in ASCII mode.
 
-1. **Terminal Dimension Guard (`min_w = 82`, `min_h = 27`):**
-   - If `width < 82` or `height < 27`, render a centered readout:
-     - `Terminal window too small` (`warn | BOLD`)
-     - `Current : {width}x{height}` (`white | BOLD`)
-     - `Minimum : 82x27` (`muted`)
-   - If `height < 4`, fall back to a single centered line: `Terminal too small: {width}x{height} (min 82x27)`.
+1. **Terminal Dimension Guard (`min_w = 80`, `min_h = 24`):**
+   - If `width < 80` or `height < 24`, render a `btop`-style centered rounded box respecting the active theme:
+     - `Terminal size too small:` (`warn | BOLD`)
+     - `Width = {w}  Height = {h}` (undersized dimension in `warn | BOLD`, valid dimension in `down | BOLD`)
+     - `Needed for current config:` / `Width = 80    Height = 24` (`white | BOLD`)
+   - Compact fallback for tiny terminals (`width < 42 || height < 9` or `height < 3`).
 2. **Header (6 rows):**
    - Left: 5-row logo + row 6 signature.
-   - Center: Optional `🔒 PRIVACY MODE ACTIVE` banner or `v{VERSION} • 🎨 {theme}`, subtitle, `Interface`, `VPN`, `Payload`.
+   - Center: Optional `🔒 PRIVACY MODE ACTIVE` banner or `v{VERSION} • 🎨 {theme}`, subtitle, `Interface`, `VPN`, `Duration`.
    - Right (when `width >= 94`): 5-line `SPEED TRENDS` box showing `btop`-style 2-samples-per-cell braille sparklines (`↓`/`↑` in Speed mode, `P`/`J` in `[T]` Latency & Jitter mode, and `LIVE TRENDS` while testing), max peaks, `BOLD | REVERSED` cell highlight, and a `▲` cursor synced to `selected_idx`.
 3. **Two-Column Profile Split (`h=6`):**
    - Left (`CONNECTION PROFILE`, `white` border): `ISP` (with ASN), `Location`, `Interface` + `LAN` IP, `VPN`.
    - Right (`EDGE & ROUTE`, `accent` border): `Node` (`IATA (City, CC)`), `Server`, `Protocol` (`HTTP/1.1 • TLS 1.3`), `Public IP`.
    - **Rule:** Never display `"None"` or `"N/A"` for `VPN` when inactive — leave the value blank.
 4. **Metric Cards (`h=4`):**
-   - Three equal-width cards: `LATENCY` (`warn`), `DOWNLOAD (XX MB)` (`down`), `UPLOAD (XX MB)` (`up`).
+   - Three equal-width cards: `LATENCY` (`warn`), `DOWNLOAD (Xs)` (`down`), `UPLOAD (Xs)` (`up`).
    - During testing, prefix the active phase's card title with `▸ ` and bold its border.
 5. **Progress Bar & Status:**
    - Sub-character precision horizontal bar using eighth-blocks (`H_EIGHTHS`) + `░` track via `render_thick_bar()`.
@@ -89,50 +101,51 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
    - Live status line immediately below with `◉` (testing) or `●` (idle/done).
 6. **History Browser:**
    - Summary stats bar (`Runs`, `Avg ↓`, `Avg ↑`, `Peak ↓`).
-   - Color-coded columns: `#`, `Date & Time`, `Ping`, `Down`, `Up`, `Size`, `Interface`, `VPN`, `ISP & Location`.
+   - Responsive color-coded columns including `#`, `Date & Time`, `Ping`, `Jitter`, `↓ Down`, `↑ Up`, `↓/↑ MB`, `↓/↑ Bloat`, `Loss`, `Hint`, and `Score`.
    - Bottom preview bar showing selected run's ISP, Edge Node, Interface, and active VPN.
 7. **Detail Modal (`render_detail_modal`):**
-   - Triggered via `[Enter]`, centered overlay (`Clear` + `Block`) showing full metadata including Public IP, payload sizes, `[←/↑]` / `[→/↓]` run stepping, and `[P]` Privacy toggle.
+   - Triggered via `[Enter]`, centered overlay (`Clear` + `Block`) showing full metadata including Public IP, payload sizes, loaded latency distribution (`Med`/`Mean`/`p95`/`Max`/`+Bloat` + loaded jitter), `App Readiness`, gateway diagnosis, `[←/↑]` / `[→/↓]` run stepping, `[E]` Export, and `[P]` Privacy toggle.
 
 ---
 
 ## 4. Network Engine & Data Schema
 
 ### Speed Test Pipeline
-- **Payload Presets (`SIZE_PRESETS`):**
-  1. `25 MB`: 25 MB download / 10 MB upload
-  2. `50 MB` (Default): 50 MB download / 20 MB upload
-  3. `100 MB`: 100 MB download / 25 MB upload
+- **Duration Presets (`SIZE_PRESETS`):**
+  1. `Quick (4s)`: 4s/phase (safety cap 500 MB down / 250 MB up; legacy `--size 25`)
+  2. `Standard (8s)` (Default): 8s/phase (safety cap 1,000 MB down / 500 MB up; legacy `--size 50`)
+  3. `Extended (12s)`: 12s/phase (safety cap 2,000 MB down / 1,000 MB up; legacy `--size 100`)
 - **Primary Target (`speed.cloudflare.com`):**
-  - Metadata: `GET /meta` (extracts `asn`, `asOrganization`, `city`, `region`, `country`, `clientIp`, `colo`).
-  - Latency: Warmup `GET /__down?bytes=0`, followed by 4 timed requests; record median RTT in ms.
-  - Download: Stream `GET /__down?bytes={down_bytes}` in 64 KB chunks with live Mbps updates.
-  - Upload: Stream `POST /__up` (`application/octet-stream`) via `UploadStreamReader` in up to 128 KB chunks with live Mbps updates.
-- **Automatic Fallback (on HTTP 403 / WAF block):**
-  - Metadata via `ipinfo.io/json`; ping and ranged download via `nbg1-speed.hetzner.com/100MB.bin`; upload via `postman-echo.com/post`.
+  - Metadata: `GET /meta` (extracts `asn`, `asOrganization`, `city`, `region`, `country`, `clientIp`, `colo`). Also parses `cf-ray` response headers during tests to keep `colo_code` exact.
+  - Latency & Loss: Warm keep-alive `GET /__down?bytes=0` warmup + 16 paced (`>=50 ms`) timed requests with Cloudflare `Server-Timing` (`cfRequestDuration`) subtraction, plus concurrent RFC 5389 UDP STUN packet loss (`stun.cloudflare.com:3478`, `200`/`400` packets → `0.5%`/`0.25%` precision) + loaded UDP loss (`down_loss_pct`/`up_loss_pct`), falling back cleanly to OS ICMP (native Win32 `IcmpSendEcho` on Windows, `LC_ALL=C` `ping` on Unix for `50`/`100` probes at `0.1s` with `0.2s` fallback) and HTTP probe loss.
+  - Download & Upload: Adaptive multi-stream (`2 -> 4 -> 6 -> 8 -> 12 -> 16` streams, or fixed `--streams N`) time-bounded transfers (`Methodology M3`) with `1 MB` I/O buffers, Stage-0/Stage-1 synced warmup, `50 -> 100 -> 250 MB` Cloudflare download chunks, download-hinted upload start (`2` streams / `128 KB` on `<500 Mbps`, `4` streams / `512 KB–1 MB` on `>=500 Mbps` / `>=2 Gbps`, plus un-diluted `1.8s` + `3.0s` upload scale checks), auto-stretched ceilings on `>=1 Gbps` links unless `--max-bytes` is explicit, 10% trimmed mean on download, incompressible `xorshift64` upload payloads (`128 KB–24 MB` staggered chunks) scored via OLS regression on server-confirmed (`HTTP 200 OK`) chunk arrivals, a 6-worker fixed-cadence overlapped loaded-latency probe pool (`150 ms`/`100 ms`, `5s` timeout, Hyndman & Fan Type 7 `p95`), `--plan` ≥75% bufferbloat saturation guard, and single-process streaming gateway pings.
+- **Built-in `StaticHttp` Nodes & Automatic Fallback (on HTTP 403 / WAF block):**
+  - Built-in Hetzner nodes (`hetzner-*`) ping `https://{host}/` (avoiding `*.bin` `limit_req` 429s), download `https://{host}/1GB.bin` via plain streaming `GET` (auto-capped to 4 streams, `blip/{VERSION}` UA), and upload via `https://speed.cloudflare.com/__up` (disclosed via `upload_server`, falling back to 64 KB `postman-echo.com/post` chunks on HTTP 403).
+  - Automatic Cloudflare-403 fallback uses `ipinfo.io/json`, `nbg1-speed.hetzner.com/` ping, `nbg1-speed.hetzner.com/1GB.bin` streaming download, and 64 KB `postman-echo.com/post` upload, recording actual `TestResult::server_id` (`"hetzner-nbg1"`).
 
 ### Interface, VPN & Edge Normalization
 - **Interface vs. VPN Decoupling (`detect_local_interface`):**
-  - Inspect `/proc/net/route` & `/sys/class/net` (Linux) or `route -n get 1.1.1.1` & `ifconfig` (macOS).
+  - Inspect `/proc/net/route` (lowest-metric default route) & `/sys/class/net` (Linux) or `route -n get 1.1.1.1` & `ifconfig` (macOS) or `netsh`/`ipconfig` (Windows).
   - Separate physical interfaces (`en*`, `eth*`, `wl*`, `wwan*`) from tunnel interfaces (`VPN_PREFIXES`).
   - Maintain backwards compatibility with older DB rows formatted as `"Wi-Fi (en0) + VPN(utun0)"` via `split_legacy_iface_vpn()`.
 - **Edge Node Coercion (`parse_colo_info`):**
   - Cloudflare's `colo` field may arrive as a JSON object, JSON/Python-dict string, or a 3-letter IATA string. Always normalize into `(iata_code, "IATA (City, CC)")` using `iata_city()` as a fallback lookup table.
 
 ### SQLite Storage (`~/.blip/history.db`)
-- Table `results`: `id`, `tested_at`, `ping_ms`, `download_mbps`, `upload_mbps`, `isp`, `location`, `ip`, `iface`, `vpn`, `down_mb`, `up_mb`, `edge`.
-- Table `preferences`: `key`, `value` (persists TUI `size`, `privacy`, `theme`, `trends_mode`).
+- Table `results`: `id`, `tested_at`, `ping_ms`, `download_mbps`, `upload_mbps`, `isp`, `location`, `ip`, `iface`, `vpn`, `down_mb`, `up_mb`, `edge`, `server`, `jitter_ms`, `packet_loss_pct`, `ping_min_ms`, `ping_max_ms`, `loss_source`, `down_latency_ms`, `up_latency_ms`, `bufferbloat_grade`, `down_lat_mean_ms`, `down_lat_p95_ms`, `down_lat_max_ms`, `down_lat_jitter_ms`, `up_lat_mean_ms`, `up_lat_p95_ms`, `up_lat_max_ms`, `up_lat_jitter_ms`, `gw_idle_ms`, `gw_down_ms`, `gw_up_ms`, `diagnosis`.
+- Table `preferences`: `key`, `value` (persists TUI `size`, `privacy`, `theme`, `trends_mode`, `server`, `glyphs`, `text_weight`, `speed_unit`).
 - Any new columns must be added via idempotent `ALTER TABLE` checks in `HistoryStore::init_and_migrate()` so existing user databases upgrade seamlessly.
 
-### Update Check (`~/.blip/update.json`)
-- Checks GitHub Releases for the latest stable tag via `/releases/latest` redirect (using `.redirects(0)`), falling back to the REST API.
-- Result is cached atomically (`.tmp` + `fs::rename`).
-- Default cache TTL is 24h (`BLIP_UPDATE_INTERVAL` overrides it; `BLIP_NO_UPDATE_CHECK=1` or `--no-update-check` disables it; `BLIP_UPDATE_FAKE_LATEST` / `BLIP_UPDATE_FAKE_CHANNEL` are dev-only overrides).
-- The app **notifies only** — never downloads or replaces itself. Clipboard/browser helpers (`copy_to_clipboard()`, `open_url()`) fail soft via `std::process::Command`.
-- Passive CLI notices read cache only (`network = false`) and write to `stderr` so `--json` stays clean.
+### Update Check & Changelog (`~/.blip/update.json`, `CHANGELOG.md`)
+- Checks GitHub Releases for the latest stable tag via `/releases/latest` redirect (`.redirects(0)`), falling back to the REST API.
+- Fetches release notes rate-limit-safely in priority order: `RELEASE_NOTES.md` GitHub Release asset → `raw.githubusercontent.com/.../CHANGELOG.md` → GitHub REST API `body`, with `CHANGELOG.md` embedded via `include_str!("../CHANGELOG.md")` for `--changelog` and up-to-date views (`effective_release_notes_and_url()` never mislabels an older tag's notes as the installed version).
+- Detects install channel via canonicalized executable path across `homebrew`, `pipx`, `uv`, `npm`/`pnpm`, `scoop`, `aur`, `cargo`, `pip` (venv + user + Windows Store), `source`, and `standalone` (OS-aware `install.sh` / `install.ps1`).
+- Result is cached atomically (`.tmp` + `fs::rename`); default TTL is 24h (`BLIP_UPDATE_INTERVAL`, `BLIP_NO_UPDATE_CHECK=1`, `--no-update-check`; dev overrides `BLIP_UPDATE_FAKE_LATEST`, `BLIP_UPDATE_FAKE_CHANNEL`, `BLIP_UPDATE_FAKE_NOTES`).
+- The app **notifies only** — never downloads or replaces itself. Clipboard/browser helpers (`copy_to_clipboard()`, `open_url()`) fail soft (and `open_url()` guards headless Linux without `DISPLAY`/`WAYLAND_DISPLAY`).
+- Passive CLI notices read cache only (`network = false`) and write to `stderr` in `--cli` pretty mode so `--json`/`--csv`/`--simple` stay clean.
 
 ### Configuration (`~/.blip/config.json`)
-- Optional defaults: `size`, `privacy`, `color`, `unicode`, `db`, `update_interval`, `theme`. `BLIP_CONFIG` overrides the path.
+- Optional defaults: `size`, `duration`, `streams`, `max_bytes`, `plan_down_mbps`, `plan_up_mbps`, `privacy`, `color`, `unicode`, `db`, `ca_cert`, `update_interval`, `theme`, `server`, `country`, `servers`. `BLIP_CONFIG` overrides the path.
 - Precedence: **CLI flag > environment variable > config file > built-in default** (`resolve_settings()`).
 - `load_config()` must never panic/error out: unknown or invalid keys are returned as issues, printed on `stderr` by `main()`, and skipped. The same issues feed `--doctor`.
 - Tests must never read the live config; pass an explicit temp path.
@@ -144,24 +157,32 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
 ---
 
 ## 5. Privacy Mode & Keybindings
-- **Privacy Mode (`[P]`):** Must redact PII across **all** surfaces (header, profile boxes, history table, selected-run footer, detail modal, CLI logs, and `--json`):
-  - ISP → `░░░░░░░░░░░░` / `░░░░░░░░░░░░ (AS░░░░░)`
-  - Location → `░░░░░░░░░░░░`
-  - Public IP & LAN IP → `░░░.░░░.░░░.░░░`
-  - Interface → Keep media type (`Wi-Fi`, `Ethernet`), mask device name as `(░░░)`
-  - VPN → `░░░` (only if a VPN was active; otherwise remain blank)
-  - Edge Node → `░░░ (░░░░░░░░░░)`
+- **Privacy Mode (`[P]`):** Must redact PII across **all** surfaces (centralized in `src/constants.rs`):
+  - TUI visual: `░░░░░░░░░░░░` / `░░░░░░░░░░░░ (AS░░░░░)` / `░░░.░░░.░░░.░░░` / `Wi-Fi (░░░)` / `░░░` (active VPN only) / `░░░ (░░░░░░░░░░)` (ASCII fallback maps `░` → `*`).
+  - JSON (`--json`, `.json`): `null` for redacted PII fields; keeps media type in `iface` (e.g. `"Wi-Fi"`).
+  - CSV (`--csv`, `.csv`): blank `""` for redacted PII fields; keeps media type in `iface`.
+  - Markdown (`.md`): `` `******` `` (backtick-wrapped to avoid CommonMark emphasis issues).
+  - Pretty CLI text: `******` (and `Wi-Fi (******)`).
 - **Keybindings:**
   - `R`: Start speed test (ignored if already running)
-  - `S`: Cycle payload size (`25 MB` → `50 MB` → `100 MB`)
-  - `Enter`: Open run details modal (`Esc`, `Enter`, `Q`, `C` to close)
+  - `B`: Start bufferbloat soak test (`◆` icon + gateway diagnosis)
+  - `S`: Cycle duration preset (`Quick (4s)` → `Standard (8s)` → `Extended (12s)`)
+  - `Enter`: Open run details modal (`Esc`, `Enter`, `Q`, `C` to close; `E` to export run)
   - `↑` / `↓`: Browse history rows (`←` / `→` also step runs inside modal)
-  - `Esc`: Cancel a running test (`SpeedTestRunner::cancel()`); also closes modals
-  - `U`: Open the update modal when an update is available, or show status when up-to-date / unavailable
+  - `o` / `O`: Cycle sort column / reverse sort direction in `HISTORY`
+  - `f` / `F` / `/` / `Ctrl+F`: Filter `HISTORY` (free text, `#id` jump, `@field:value` with `Tab` autocomplete & `: = ; space` separators, `@type:bloat`/`normal`)
+  - `E`: Open two-step Export Preview modal (`CSV` / `JSON` / `Markdown` tabs, scope `1-3`, `[S]` save, `[Y]` copy, `[P]` privacy)
+  - `G`: Open Server / Country picker modal (live filter, `Ctrl+R` force refresh, `Ctrl+U` clear)
+  - `Esc`: Cancel a running test (`SpeedTestRunner::cancel()`); closes modals; dismisses failed live row
+  - `U`: Open non-blocking Update / Release Notes & Changelog modal (scroll `↑/↓/PgUp/PgDn`, `[C]` copy upgrade command, `[O]`/`Enter` open release page, `[R]` remind)
   - `T`: Toggle Trends between Speed (`↓`/`↑`) and Latency & Jitter (`P`/`J`)
-  - `C`: Cycle color theme (`THEME_ORDER`)
+  - `C`: Cycle color theme (`THEME_ORDER`, 10 themes)
+  - `N`: Cycle glyph mode (`Unicode` / `Nerd Font` / `ASCII`, persisted in `preferences`)
+  - `W`: Cycle text weight (`Crisp` / `Soft` / `Light`, persisted in `preferences`)
+  - `M`: Toggle speed units (`Mbps` / `Auto`, persisted in `preferences` as `speed_unit`)
   - `P`: Toggle Privacy Mode
-  - `D`: Delete selected run from SQLite
+  - `D`: Delete selected run from SQLite (opens confirmation modal; `Y`/`Enter` confirm, `N`/`Esc` cancel)
+  - `?`: Open tabbed Help & Guide modal (`Keys`, `Metrics`, `Tips & CLI`)
   - `Q`: Quit application
 
 ---
@@ -169,12 +190,14 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
 ## 6. Verification & Testing Guardrails (For Coding Agents)
 - **Never Launch Full TUI in Non-Interactive Shells:** Do **not** execute `cargo run` or `./target/release/blip` without flags in a headless/non-TTY agent subshell—raw mode / alternate screen setup will fail or block waiting on terminal input.
 - **Mandatory Build & Test Verification:**
-  - Run `cargo test` after any code change and verify zero compiler warnings.
+  - Run `cargo test` and `cargo clippy --all-targets -- -D warnings` after any code change and verify zero warnings.
   - Run `cargo build --release` when verifying release artifacts.
+  - Run `python3 scripts/verify_release.py` (offline mock-server + all 10 update channels; pass `--live` for live Cloudflare/Hetzner/LibreSpeed checks).
   - Smoke-test CLI modes safely using `./target/release/blip --doctor --offline --no-color` and `./target/release/blip --history --json --db /tmp/blip-test.db`.
+  - Benchmark engine accuracy via `python3 blip-bench/stage1_synthetic.py --assert` (Stage 1 synthetic gate), `sudo python3 blip-bench/stage2_netem.py --assert` (Stage 2 Linux kernel `tc netem` vs `iperf3`/`irtt`), and `python3 blip-bench/stage3_field.py` (Stage 3 multi-CLI comparison; local outputs in `benchmarks/` are gitignored).
 - **Update Checker & Doctor Tests Must Be Offline:**
-  - Unit tests must never hit the network or touch `~/.blip/history.db`, `~/.blip/config.json`, or `~/.blip/update.json`. Always use `tempfile::TempDir` for isolated paths and `--offline` for `run_doctor()`.
+  - Unit tests must never hit the network or touch `~/.blip/history.db`, `~/.blip/config.json`, or `~/.blip/update.json`. Always use `tempfile::TempDir`, local `TcpListener` mocks, and `--offline` for `run_doctor()`.
 - **Cancellation Guardrail:**
   - Cancellation via `cancel_flag` must abort between chunks/reads, never save a partial run, and exit `--cli` with code `130`.
-- **Row-Budget Check (`82x27` Minimum):**
-  - Ensure that at `height = 27` (`thick_rows = 1`), the vertical layout (`1` top pad + `6` header + `6` profile + `4` cards + `3` progress/status + `1` footer = `21` rows) leaves `>= 6` rows for the `TEST HISTORY` box.
+- **Row-Budget Check (`80x24` Minimum):**
+  - At `height = 24` (`top_pad = 0`, `thick_rows = 1`, `show_preview = false`), the vertical layout (`6` header + `6` profile + `4` cards + `2` progress/status + `1` footer = `19` rows) leaves `5` rows for `HISTORY` (`2` visible history rows).

@@ -13,28 +13,30 @@ pub struct ThemePalette {
     pub white: u8,
 }
 
-pub const THEME_ORDER: [&str; 8] = [
+pub const THEME_ORDER: [&str; 10] = [
     "default",
     "catppuccin",
     "dracula",
     "tokyo-night",
     "nord",
+    "rose-pine",
+    "kanagawa",
     "gruvbox",
     "solarized-dark",
     "solarized-light",
 ];
 
-pub const THEMES: [ThemePalette; 8] = [
+pub const THEMES: [ThemePalette; 10] = [
     ThemePalette {
         name: "default",
-        accent: 39,
-        down: 42,
-        up: 141,
-        warn: 214,
-        muted: 244,
-        select_fg: 255,
+        accent: 74,
+        down: 114,
+        up: 140,
+        warn: 179,
+        muted: 246,
+        select_fg: 254,
         select_bg: 237,
-        white: 255,
+        white: 252,
     },
     ThemePalette {
         name: "catppuccin",
@@ -79,6 +81,28 @@ pub const THEMES: [ThemePalette; 8] = [
         select_fg: 255,
         select_bg: 238,
         white: 255,
+    },
+    ThemePalette {
+        name: "rose-pine",
+        accent: 109,
+        down: 152,
+        up: 183,
+        warn: 216,
+        muted: 103,
+        select_fg: 255,
+        select_bg: 237,
+        white: 253,
+    },
+    ThemePalette {
+        name: "kanagawa",
+        accent: 110,
+        down: 108,
+        up: 140,
+        warn: 179,
+        muted: 243,
+        select_fg: 253,
+        select_bg: 237,
+        white: 223,
     },
     ThemePalette {
         name: "gruvbox",

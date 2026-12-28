@@ -1,5 +1,15 @@
 /target/
+/dist/
+/dist-wheels/
+/npm-dist/
+node_modules/
 *.db
 *.bak
 .DS_Store
 ROLLOUT.md
+benchmarks/results.jsonl
+benchmarks/latest.md
+benchmarks/report.html
+__pycache__/
+*.py[cod]
+plans/

@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const MIN_TERMINAL: (u16, u16) = if cfg!(windows) { (80, 24) } else { (82, 27) };
-
 /// Fit text into terminal cells, not bytes or Unicode scalar counts.
 pub fn cell_text(text: &str, width: usize, suffix: &str) -> String {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -31,7 +29,25 @@ pub fn cell_pad(text: &str, width: usize) -> String {
     s
 }
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(windows)]
+const DEFAULT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+win.1");
+#[cfg(not(windows))]
+const DEFAULT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub const VERSION: &str = match option_env!("BLIP_BUILD_VERSION") {
+    Some(v) => {
+        if v.is_empty() {
+            DEFAULT_VERSION
+        } else {
+            v
+        }
+    }
+    None => DEFAULT_VERSION,
+};
+
+/// Measurement methodology generation tag emitted in JSON exports and tracked in
+/// `docs/methodology.md` so historical runs stay comparable across engine upgrades.
+pub const METHODOLOGY_VERSION: &str = "M3";
 
 pub const UNICODE_LOGO_DOTS: [&str; 4] = ["·", "▪", "■", "▪"];
 pub const ASCII_LOGO_DOTS: [&str; 4] = ["*", "o", "O", "o"];
@@ -73,6 +89,7 @@ pub const LOGO_ASCII: [&str; 5] = [
 ];
 
 static USE_UNICODE: AtomicBool = AtomicBool::new(true);
+static USE_NERD_FONT: AtomicBool = AtomicBool::new(false);
 
 pub fn use_unicode() -> bool {
     USE_UNICODE.load(Ordering::Relaxed)
@@ -80,6 +97,34 @@ pub fn use_unicode() -> bool {
 
 pub fn set_unicode(enabled: bool) {
     USE_UNICODE.store(enabled, Ordering::Relaxed);
+}
+
+pub fn use_nerd_font() -> bool {
+    USE_NERD_FONT.load(Ordering::Relaxed)
+}
+
+pub fn set_nerd_font(enabled: bool) {
+    USE_NERD_FONT.store(enabled, Ordering::Relaxed);
+}
+
+pub fn cycle_glyph_mode() -> &'static str {
+    match (use_unicode(), use_nerd_font()) {
+        (true, false) => {
+            set_unicode(true);
+            set_nerd_font(true);
+            "nerd"
+        }
+        (true, true) => {
+            set_unicode(false);
+            set_nerd_font(false);
+            "ascii"
+        }
+        _ => {
+            set_unicode(true);
+            set_nerd_font(false);
+            "unicode"
+        }
+    }
 }
 
 pub fn logo_dots() -> &'static [&'static str; 4] {
@@ -98,6 +143,35 @@ pub fn pulse_bars() -> &'static [[&'static str; 3]; 4] {
     }
 }
 
+/// Shared braille/ASCII spinner frame used by both the TUI status line and the
+/// in-memory live history row so both animate consistently at the exact same speed.
+pub fn spinner_frame_for(tick: usize, unicode: bool) -> &'static str {
+    if unicode {
+        const FRAMES: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+        FRAMES[tick % FRAMES.len()]
+    } else {
+        const FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
+        FRAMES[tick % FRAMES.len()]
+    }
+}
+
+pub fn spinner_frame(tick: usize) -> &'static str {
+    spinner_frame_for(tick, use_unicode())
+}
+
+/// Active dot index (`0..3`) for the subtle fixed-width `...` sweep on the
+/// TUI status line, paced at ~480 ms per step (`80 ms` tick × 6).
+pub fn ellipsis_active_dot(tick: usize) -> usize {
+    (tick / 6) % 3
+}
+
+pub const MASK_VISUAL: &str = "░░░░░░░░░░░░";
+pub const MASK_VISUAL_ASN: &str = "░░░░░░░░░░░░ (AS░░░░░)";
+pub const MASK_VISUAL_IP: &str = "░░░.░░░.░░░.░░░";
+pub const MASK_VISUAL_SHORT: &str = "░░░";
+pub const MASK_VISUAL_EDGE: &str = "░░░ (░░░░░░░░░░)";
+pub const MASK_ASCII: &str = "******";
+
 pub fn to_ascii(text: &str) -> String {
     if use_unicode() {
         return text.to_string();
@@ -106,7 +180,8 @@ pub fn to_ascii(text: &str) -> String {
     for ch in text.chars() {
         match ch {
             '╭' | '╮' | '╰' | '╯' | '╔' | '╗' | '╚' | '╝' => out.push('+'),
-            '─' | '—' | '░' => out.push('-'),
+            '─' | '—' => out.push('-'),
+            '░' => out.push('*'),
             '│' | '║' | '•' => out.push('|'),
             '═' => out.push('='),
             '·' | '▁' => out.push('.'),
@@ -123,8 +198,10 @@ pub fn to_ascii(text: &str) -> String {
             '←' => out.push('<'),
             '→' | '▸' => out.push('>'),
             '✖' => out.push('x'),
+            '★' => out.push('*'),
             '♥' => out.push_str("<3"),
             '🔒' => out.push_str("[LOCK]"),
+            '🎨' => out.push_str("[THEME]"),
             _ => out.push(ch),
         }
     }
@@ -132,7 +209,14 @@ pub fn to_ascii(text: &str) -> String {
 }
 
 pub fn glyph(name: &str) -> &'static str {
-    if use_unicode() {
+    if use_unicode() && use_nerd_font() {
+        match name {
+            "heart" => "\u{f004}",  // nf-fa-heart
+            "lock" => "\u{f033e}",  // nf-md-lock
+            "theme" => "\u{f03d8}", // nf-md-palette
+            _ => "",
+        }
+    } else if use_unicode() {
         match name {
             "heart" => "♥",
             "lock" => "🔒",
@@ -173,28 +257,172 @@ pub fn terminal_supports_unicode() -> bool {
         .eq_ignore_ascii_case("dumb")
 }
 
+/// Speed display unit mode for TUI and CLI history views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpeedUnit {
+    #[default]
+    Mbps,
+    Auto,
+}
+
+impl SpeedUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpeedUnit::Mbps => "mbps",
+            SpeedUnit::Auto => "auto",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mbps" | "m" | "fixed" => Some(SpeedUnit::Mbps),
+            "auto" | "a" | "scaled" => Some(SpeedUnit::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            SpeedUnit::Mbps => SpeedUnit::Auto,
+            SpeedUnit::Auto => SpeedUnit::Mbps,
+        }
+    }
+}
+
+/// Format a speed (given in Mbps) as `(number_str, unit_str)` for the chosen [`SpeedUnit`].
+/// `compact = true` returns short units (`K`, `M`, `G`, `T`); `false` returns (`Kbps`, `Mbps`, `Gbps`, `Tbps`).
+pub fn format_speed_parts(mbps: f64, unit: SpeedUnit, compact: bool) -> (String, &'static str) {
+    let mbps = if mbps.is_finite() && mbps >= 0.0 {
+        mbps
+    } else {
+        0.0
+    };
+    match unit {
+        SpeedUnit::Mbps => {
+            let num = if mbps >= 1000.0 {
+                format!("{mbps:.1}")
+            } else {
+                format!("{mbps:.2}")
+            };
+            (num, if compact { "M" } else { "Mbps" })
+        }
+        SpeedUnit::Auto => {
+            if mbps < 1.0 && mbps > 0.0 {
+                let kbps = mbps * 1000.0;
+                let num = if kbps >= 100.0 {
+                    format!("{kbps:.1}")
+                } else {
+                    format!("{kbps:.2}")
+                };
+                (num, if compact { "K" } else { "Kbps" })
+            } else if mbps < 1000.0 {
+                (format!("{mbps:.2}"), if compact { "M" } else { "Mbps" })
+            } else if mbps < 1_000_000.0 {
+                let gbps = mbps / 1000.0;
+                let num = if gbps >= 100.0 {
+                    format!("{gbps:.1}")
+                } else {
+                    format!("{gbps:.2}")
+                };
+                (num, if compact { "G" } else { "Gbps" })
+            } else {
+                let tbps = mbps / 1_000_000.0;
+                let num = if tbps >= 100.0 {
+                    format!("{tbps:.1}")
+                } else {
+                    format!("{tbps:.2}")
+                };
+                (num, if compact { "T" } else { "Tbps" })
+            }
+        }
+    }
+}
+
+/// Format a speed (given in Mbps) right-aligned into `width` characters without ever overflowing.
+///
+/// Recommended widths for full 100 Gbps (`100000.0 Mbps`) support without skew:
+/// - compact (`compact = true`): width `10` (e.g. `100000.0 M` = 10 chars)
+/// - wide (`compact = false`): width `13` (e.g. `100000.0 Mbps` = 13 chars)
+pub fn format_speed_cell(mbps: f64, unit: SpeedUnit, compact: bool, width: usize) -> String {
+    let (num, u) = format_speed_parts(mbps, unit, compact);
+    let candidate = format!("{num} {u}");
+    if candidate.chars().count() <= width {
+        return format!("{candidate:>width$}");
+    }
+    let int_cand = format!("{:.0} {u}", mbps.max(0.0));
+    if matches!(unit, SpeedUnit::Mbps) && int_cand.chars().count() <= width {
+        return format!("{int_cand:>width$}");
+    }
+    let (anum, au) = format_speed_parts(mbps, SpeedUnit::Auto, compact);
+    let auto_cand = format!("{anum} {au}");
+    format!("{auto_cand:>width$}")
+}
+
+/// Format a single transferred volume (given in MB) into at most 4 chars for compact pair columns.
+/// - `<= 9999 MB`: rounded MB (`500`, `1796`, `9999`)
+/// - `< 999.5 GB`: GB (`10G`, `125G`, `999G`)
+/// - `>= 999.5 GB`: TB (`1.0T`, `12T`)
+pub fn format_mb_short(mb: f64) -> String {
+    let mb = if mb.is_finite() && mb >= 0.0 { mb } else { 0.0 };
+    let rounded = mb.round();
+    if rounded <= 9999.0 {
+        format!("{rounded:.0}")
+    } else if mb < 999_500.0 {
+        let gb = (mb / 1000.0).round();
+        format!("{gb:.0}G")
+    } else {
+        let tb = mb / 1_000_000.0;
+        if tb < 9.95 {
+            format!("{tb:.1}T")
+        } else {
+            format!("{tb:.0}T")
+        }
+    }
+}
+
+/// Format a `down/up` transfer-size pair into a fixed 9-char cell (`{:>4}/{:<4}`).
+pub fn format_mb_pair_cell(down_mb: f64, up_mb: f64) -> String {
+    format!(
+        "{:>4}/{:<4}",
+        format_mb_short(down_mb),
+        format_mb_short(up_mb)
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SizePreset {
     pub label: &'static str,
+    pub short_label: &'static str,
+    pub duration_secs: u64,
     pub down_bytes: u64,
     pub up_bytes: u64,
+    pub compat_mb: u32,
 }
 
 pub const SIZE_PRESETS: [SizePreset; 3] = [
     SizePreset {
-        label: "25 MB",
-        down_bytes: 25_000_000,
-        up_bytes: 10_000_000,
+        label: "Quick (4s)",
+        short_label: "4s",
+        duration_secs: 4,
+        down_bytes: 500_000_000,
+        up_bytes: 250_000_000,
+        compat_mb: 25,
     },
     SizePreset {
-        label: "50 MB",
-        down_bytes: 50_000_000,
-        up_bytes: 20_000_000,
+        label: "Standard (8s)",
+        short_label: "8s",
+        duration_secs: 8,
+        down_bytes: 1_000_000_000,
+        up_bytes: 500_000_000,
+        compat_mb: 50,
     },
     SizePreset {
-        label: "100 MB",
-        down_bytes: 100_000_000,
-        up_bytes: 25_000_000,
+        label: "Extended (12s)",
+        short_label: "12s",
+        duration_secs: 12,
+        down_bytes: 2_000_000_000,
+        up_bytes: 1_000_000_000,
+        compat_mb: 100,
     },
 ];
 
@@ -499,10 +727,146 @@ pub fn split_legacy_iface_vpn(raw_iface: &str, raw_vpn: &str) -> (String, String
     (iface_s.to_string(), vpn_s.to_string())
 }
 
+pub fn iface_media_type(iface: &str) -> String {
+    if let Some((prefix, _)) = iface.split_once('(') {
+        prefix.trim().to_string()
+    } else {
+        String::new()
+    }
+}
+
 pub fn mask_iface(iface: &str) -> String {
     if let Some((prefix, _)) = iface.split_once('(') {
-        format!("{} (░░░)", prefix.trim())
+        format!("{} ({MASK_VISUAL_SHORT})", prefix.trim())
     } else {
-        "░░░".to_string()
+        MASK_VISUAL_SHORT.to_string()
     }
+}
+
+pub fn mask_iface_ascii(iface: &str) -> String {
+    if let Some((prefix, _)) = iface.split_once('(') {
+        format!("{} ({MASK_ASCII})", prefix.trim())
+    } else {
+        MASK_ASCII.to_string()
+    }
+}
+
+/// Strip ANSI/VT100 CSI, OSC, DCS/SOS/PM/APC, 2-byte ESC sequences, C0/C1 control
+/// characters, and Unicode BiDi override/isolate controls from untrusted external strings
+/// before printing or storing them. Preserves normal UTF-8 text and (when `allow_newlines`
+/// is true) LF newlines.
+pub fn strip_terminal_escapes(input: &str, allow_newlines: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    // CSI: ESC [ <params/intermediates 0x20..=0x3F>* <final 0x40..=0x7E>
+                    chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    // OSC: ESC ] ... (BEL | ESC \ | 0x9C)
+                    chars.next();
+                    while let Some(nc) = chars.next() {
+                        if nc == '\x07' || nc == '\u{009C}' {
+                            break;
+                        }
+                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    // DCS / SOS / PM / APC string: ESC <intro> ... (ESC \ | 0x9C)
+                    chars.next();
+                    while let Some(nc) = chars.next() {
+                        if nc == '\u{009C}' {
+                            break;
+                        }
+                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(nc) if (' '..='/').contains(&nc) => {
+                    // Intermediate bytes followed by one final byte (e.g. ESC ( B)
+                    chars.next();
+                    for ic in chars.by_ref() {
+                        if ('0'..='~').contains(&ic) {
+                            break;
+                        }
+                    }
+                }
+                Some(nc) if ('0'..='~').contains(&nc) => {
+                    // Two-byte escape sequence (e.g. ESC c reset)
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\u{009B}' => {
+                // 8-bit C1 CSI
+                for nc in chars.by_ref() {
+                    if ('@'..='~').contains(&nc) {
+                        break;
+                    }
+                }
+            }
+            '\u{009D}' | '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                // 8-bit C1 OSC / DCS / SOS / PM / APC
+                while let Some(nc) = chars.next() {
+                    if nc == '\x07' || nc == '\u{009C}' {
+                        break;
+                    }
+                    if nc == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            // Unicode BiDi override/isolate controls that can spoof displayed text direction
+            '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' => {}
+            '\n' => {
+                if allow_newlines {
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+            }
+            '\t' => {
+                if allow_newlines {
+                    out.push_str("  ");
+                } else {
+                    out.push(' ');
+                }
+            }
+            ch if ch.is_control() => {}
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Read at most `max_bytes` UTF-8 bytes from `reader`, returning `None` if the stream
+/// exceeds `max_bytes`, fails I/O, or is not valid UTF-8.
+pub fn read_bounded_string<R: std::io::Read>(reader: R, max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    reader.take(limit).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }

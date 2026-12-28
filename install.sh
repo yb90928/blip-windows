@@ -4,11 +4,13 @@
 #   curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash
 #
 # Environment:
-#   BLIP_VERSION       latest (default) or a release tag such as v0.6.0
-#   BLIP_INSTALL_DIR   installation directory (default: ~/.local/bin)
-#   BLIP_REPO          GitHub repository (default: picogeeks/blip)
-#   BLIP_NO_UNICODE    set to 1/true/yes/on to force the ASCII fallback
-#   NO_COLOR           disable ANSI colours when set
+#   BLIP_VERSION         latest (default) or a release tag such as v0.10.0
+#   BLIP_INSTALL_DIR     installation directory (default: ~/.local/bin)
+#   BLIP_REPO            GitHub repository (default: picogeeks/blip)
+#   BLIP_NO_DESKTOP      set to 1/true/yes/on to skip Linux .desktop entry install
+#   BLIP_NO_MODIFY_PATH  set to 1/true/yes/on to skip shell PATH profile setup
+#   BLIP_NO_UNICODE      set to 1/true/yes/on to force the ASCII fallback
+#   NO_COLOR             disable ANSI colours when set
 #
 # This script is intentionally bash 3.2 compatible because macOS ships bash 3.2.
 
@@ -20,6 +22,8 @@ INSTALL_DIR="${BLIP_INSTALL_DIR:-${XDG_BIN_HOME:-${HOME:-}/.local/bin}}"
 PROG="blip"
 DRY_RUN=0
 UNINSTALL=0
+NO_DESKTOP=0
+NO_MODIFY_PATH=0
 UNICODE_MODE="auto"
 
 say() {
@@ -154,14 +158,103 @@ print_footer() {
     printf '  %s  %s\n' "$(dim 'Issues')" "$(accent "https://github.com/${REPO}/issues")"
 }
 
+# Escape a string as a safe POSIX single-quoted literal: 'foo'\''bar'
+posix_single_quote() {
+    _psq_s="$1"
+    _psq_out=""
+    while :; do
+        case "$_psq_s" in
+            *"'"*)
+                _psq_pre="${_psq_s%%\'*}"
+                _psq_s="${_psq_s#*\'}"
+                _psq_out="${_psq_out}${_psq_pre}'\\''"
+                ;;
+            *)
+                _psq_out="${_psq_out}${_psq_s}"
+                break
+                ;;
+        esac
+    done
+    printf "'%s'" "$_psq_out"
+}
+
+# Escape a string as a safe Fish single-quoted literal: 'foo\'bar\\baz'
+fish_single_quote() {
+    _fsq_s="$1"
+    _fsq_out=""
+    while :; do
+        case "$_fsq_s" in
+            *\\*)
+                _fsq_pre="${_fsq_s%%\\*}"
+                _fsq_s="${_fsq_s#*\\}"
+                _fsq_out="${_fsq_out}${_fsq_pre}\\\\"
+                ;;
+            *)
+                _fsq_out="${_fsq_out}${_fsq_s}"
+                break
+                ;;
+        esac
+    done
+    _fsq_s="$_fsq_out"
+    _fsq_out=""
+    while :; do
+        case "$_fsq_s" in
+            *"'"*)
+                _fsq_pre="${_fsq_s%%\'*}"
+                _fsq_s="${_fsq_s#*\'}"
+                _fsq_out="${_fsq_out}${_fsq_pre}\\'"
+                ;;
+            *)
+                _fsq_out="${_fsq_out}${_fsq_s}"
+                break
+                ;;
+        esac
+    done
+    printf "'%s'" "$_fsq_out"
+}
+
+pretty_path() {
+    case "$1" in
+        "$HOME")
+            printf '~'
+            ;;
+        "$HOME/"*)
+            # shellcheck disable=SC2088
+            printf '~/%s' "${1#"$HOME/"}"
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
+}
+
+path_has_dir() {
+    _phd_target="$1"
+    _phd_rest="${PATH:-}:"
+    while [ -n "$_phd_rest" ]; do
+        _phd_entry="${_phd_rest%%:*}"
+        _phd_rest="${_phd_rest#*:}"
+        while [ "$_phd_entry" != "/" ] && [ "${_phd_entry%/}" != "$_phd_entry" ]; do
+            _phd_entry="${_phd_entry%/}"
+        done
+        if [ "$_phd_entry" = "$_phd_target" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 print_uninstall_hint() {
     hint_base="https://github.com/${REPO}/releases/latest/download/install.sh"
     default_dir="${HOME:-}/.local/bin"
+    while [ "$default_dir" != "/" ] && [ "${default_dir%/}" != "$default_dir" ]; do
+        default_dir="${default_dir%/}"
+    done
     if [ "$INSTALL_DIR" = "$default_dir" ]; then
         printf '  curl -fsSL %s | bash -s -- --uninstall\n' "$hint_base"
     else
-        printf '  curl -fsSL %s | BLIP_INSTALL_DIR="%s" bash -s -- --uninstall\n' \
-            "$hint_base" "$INSTALL_DIR"
+        printf '  curl -fsSL %s | BLIP_INSTALL_DIR=%s bash -s -- --uninstall\n' \
+            "$hint_base" "$(posix_single_quote "$INSTALL_DIR")"
     fi
 }
 
@@ -170,18 +263,22 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  -h, --help     Show this help and exit
-  --dry-run      Print the detected platform and download URLs
-  --uninstall    Remove the installed blip binary
-  --unicode      Force the Unicode block logo and glyphs
-  --no-unicode   Use the ASCII fallback logo and glyphs
+  -h, --help         Show this help and exit
+  --dry-run          Print the detected platform, URLs, and PATH targets
+  --uninstall        Remove the installed blip binary and installer PATH block
+  --no-desktop       Skip installing the Linux .desktop application menu entry
+  --no-modify-path   Skip adding the install directory to shell PATH profiles
+  --unicode          Force the Unicode block logo and glyphs
+  --no-unicode       Use the ASCII fallback logo and glyphs
 
 Environment:
-  BLIP_VERSION       latest (default) or a release tag such as v0.6.0
-  BLIP_INSTALL_DIR   installation directory (default: ~/.local/bin)
-  BLIP_REPO          GitHub repository (default: picogeeks/blip)
-  BLIP_NO_UNICODE    set to 1/true/yes/on to force the ASCII fallback
-  NO_COLOR           disable ANSI colours when set
+  BLIP_VERSION         latest (default) or a release tag such as v0.10.0
+  BLIP_INSTALL_DIR     installation directory (default: ~/.local/bin)
+  BLIP_REPO            GitHub repository (default: picogeeks/blip)
+  BLIP_NO_DESKTOP      set to 1/true/yes/on to skip Linux .desktop entry install
+  BLIP_NO_MODIFY_PATH  set to 1/true/yes/on to skip shell PATH profile setup
+  BLIP_NO_UNICODE      set to 1/true/yes/on to force the ASCII fallback
+  NO_COLOR             disable ANSI colours when set
 USAGE
 }
 
@@ -197,6 +294,12 @@ for arg in "$@"; do
         --uninstall)
             UNINSTALL=1
             ;;
+        --no-desktop)
+            NO_DESKTOP=1
+            ;;
+        --no-modify-path)
+            NO_MODIFY_PATH=1
+            ;;
         --unicode)
             UNICODE_MODE="unicode"
             ;;
@@ -208,6 +311,22 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+if [ "$NO_DESKTOP" -eq 0 ]; then
+    case "${BLIP_NO_DESKTOP:-}" in
+        1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])
+            NO_DESKTOP=1
+            ;;
+    esac
+fi
+
+if [ "$NO_MODIFY_PATH" -eq 0 ]; then
+    case "${BLIP_NO_MODIFY_PATH:-}" in
+        1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])
+            NO_MODIFY_PATH=1
+            ;;
+    esac
+fi
 
 UNICODE=1
 case "$UNICODE_MODE" in
@@ -247,7 +366,48 @@ if [ -z "${HOME:-}" ]; then
     die "HOME is not set"
 fi
 
+case "$HOME" in
+    *[[:cntrl:]]*)
+        die "HOME contains unsupported control characters"
+        ;;
+esac
+
+# Normalize INSTALL_DIR: expand leading ~, resolve relative paths, strip trailing slashes.
+# shellcheck disable=SC2088
+case "$INSTALL_DIR" in
+    "~")
+        INSTALL_DIR="$HOME"
+        ;;
+    "~/"*)
+        INSTALL_DIR="$HOME/${INSTALL_DIR#\~/}"
+        ;;
+esac
+case "$INSTALL_DIR" in
+    /*)
+        ;;
+    "")
+        die "BLIP_INSTALL_DIR cannot be empty"
+        ;;
+    *)
+        INSTALL_DIR="$(pwd)/$INSTALL_DIR"
+        ;;
+esac
+while [ "$INSTALL_DIR" != "/" ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
+    INSTALL_DIR="${INSTALL_DIR%/}"
+done
+case "$INSTALL_DIR" in
+    *[[:cntrl:]]*)
+        die "BLIP_INSTALL_DIR contains unsupported control characters"
+        ;;
+    "/")
+        die "BLIP_INSTALL_DIR cannot be /"
+        ;;
+esac
+
 case "$REPO" in
+    *[!A-Za-z0-9._/-]*|/*|*/|*//*|"")
+        die "BLIP_REPO contains invalid characters: $REPO"
+        ;;
     */*)
         ;;
     *)
@@ -256,10 +416,17 @@ case "$REPO" in
 esac
 
 case "$VERSION" in
-    latest|v[0-9]*)
+    latest)
+        ;;
+    v[0-9]*)
+        case "$VERSION" in
+            *[!A-Za-z0-9._+-]*)
+                die "BLIP_VERSION contains invalid characters: $VERSION"
+                ;;
+        esac
         ;;
     *)
-        die "BLIP_VERSION must be 'latest' or a release tag such as v0.6.0"
+        die "BLIP_VERSION must be 'latest' or a release tag such as v0.10.0"
         ;;
 esac
 
@@ -272,8 +439,245 @@ case "$INSTALL_DIR" in
         ;;
 esac
 MAN_PATH="$MAN_DIR/man1/${PROG}.1"
+DESKTOP_PATH="${XDG_DATA_HOME:-${HOME:-}/.local/share}/applications/${PROG}.desktop"
+DESKTOP_ICON_PATH="${XDG_DATA_HOME:-${HOME:-}/.local/share}/icons/hicolor/scalable/apps/${PROG}.svg"
+
+# ---------------------------------------------------------------------------
+# Shell PATH profile helpers (Bash, Zsh, Fish, POSIX sh)
+# ---------------------------------------------------------------------------
+
+MARKER_START='# >>> blip initialize >>>'
+MARKER_END='# <<< blip initialize <<<'
+
+_raw_login_shell="${SHELL:-}"
+LOGIN_SHELL="${_raw_login_shell##*/}"
+LOGIN_SHELL="${LOGIN_SHELL#-}"
+
+detect_parent_shell() {
+    _dps_comm=""
+    if [ -n "${PPID:-}" ] && [ -r "/proc/${PPID}/comm" ]; then
+        IFS= read -r _dps_comm < "/proc/${PPID}/comm" || _dps_comm=""
+    fi
+    if [ -z "$_dps_comm" ] && [ -n "${PPID:-}" ] && command -v ps >/dev/null 2>&1; then
+        _dps_comm="$(ps -p "$PPID" -o comm= 2>/dev/null || true)"
+    fi
+    # Strip any leading path, leading '-', and trailing whitespace/arguments.
+    _dps_comm="${_dps_comm#"${_dps_comm%%[![:space:]]*}"}"
+    _dps_comm="${_dps_comm%%[[:space:]]*}"
+    _dps_comm="${_dps_comm##*/}"
+    _dps_comm="${_dps_comm#-}"
+    case "$_dps_comm" in
+        fish|zsh|bash|sh|dash|ash|ksh)
+            printf '%s' "$_dps_comm"
+            ;;
+    esac
+}
+
+PARENT_SHELL="$(detect_parent_shell)"
+ACTIVE_SHELL="${PARENT_SHELL:-$LOGIN_SHELL}"
+USER_SHELL="$ACTIVE_SHELL"
+
+ZSH_DIR="${ZDOTDIR:-$HOME}"
+ZSHRC_PATH="$ZSH_DIR/.zshrc"
+FISH_CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/fish"
+FISH_CONF_PATH="$FISH_CONFIG_ROOT/conf.d/${PROG}.fish"
+
+strip_blip_block_to_file() {
+    _sbb_src="$1"
+    _sbb_dst="$2"
+    awk -v start="$MARKER_START" -v end="$MARKER_END" '
+        BEGIN { skip = 0; blank_buf = 0 }
+        $0 == start { skip = 1; blank_buf = 0; next }
+        $0 == end   { if (skip) { skip = 0; next } }
+        skip { next }
+        $0 == "" { blank_buf++; next }
+        {
+            while (blank_buf > 0) { print ""; blank_buf-- }
+            print $0
+        }
+        END {
+            while (blank_buf > 0) { print ""; blank_buf-- }
+        }
+    ' "$_sbb_src" > "$_sbb_dst"
+}
+
+remove_posix_profile_block() {
+    _rpp_file="$1"
+    _rpp_tmp="$2"
+    if [ ! -f "$_rpp_file" ]; then
+        return 1
+    fi
+    if ! grep -Fq "$MARKER_START" "$_rpp_file" 2>/dev/null \
+        || ! grep -Fq "$MARKER_END" "$_rpp_file" 2>/dev/null; then
+        return 1
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        row 'Would clean' "$(pretty_path "$_rpp_file") (PATH entry)"
+        return 0
+    fi
+    if strip_blip_block_to_file "$_rpp_file" "$_rpp_tmp" 2>/dev/null \
+        && ( cat "$_rpp_tmp" > "$_rpp_file" ) 2>/dev/null; then
+        ok_row 'Cleaned' "$(pretty_path "$_rpp_file") (PATH entry)"
+        return 0
+    else
+        note_row 'PATH' "could not clean $(pretty_path "$_rpp_file")"
+        return 1
+    fi
+}
+
+# Collect deduplicated POSIX shell profile files to configure on this OS.
+POSIX_PROFILE_TARGETS=""
+add_posix_target() {
+    _apt_p="$1"
+    case "
+$POSIX_PROFILE_TARGETS
+" in
+        *"
+$_apt_p
+"*)
+            ;;
+        *)
+            if [ -z "$POSIX_PROFILE_TARGETS" ]; then
+                POSIX_PROFILE_TARGETS="$_apt_p"
+            else
+                POSIX_PROFILE_TARGETS="${POSIX_PROFILE_TARGETS}
+$_apt_p"
+            fi
+            ;;
+    esac
+}
+
+is_user_shell() {
+    [ "$ACTIVE_SHELL" = "$1" ] || [ "$LOGIN_SHELL" = "$1" ]
+}
+
+select_shell_targets() {
+    _sst_os="$1"
+    POSIX_PROFILE_TARGETS=""
+    WANT_FISH_TARGET=0
+
+    if [ "$_sst_os" = "macos" ]; then
+        if is_user_shell "bash"; then
+            if [ -f "$HOME/.bash_profile" ]; then
+                add_posix_target "$HOME/.bash_profile"
+            elif [ -f "$HOME/.profile" ]; then
+                add_posix_target "$HOME/.profile"
+            else
+                add_posix_target "$HOME/.bash_profile"
+            fi
+        elif [ -f "$HOME/.bash_profile" ]; then
+            add_posix_target "$HOME/.bash_profile"
+        fi
+        if [ -f "$HOME/.bashrc" ]; then
+            add_posix_target "$HOME/.bashrc"
+        fi
+    else
+        if is_user_shell "bash" || [ -f "$HOME/.bashrc" ]; then
+            add_posix_target "$HOME/.bashrc"
+        fi
+        if [ -f "$HOME/.bash_profile" ]; then
+            add_posix_target "$HOME/.bash_profile"
+        fi
+    fi
+
+    if is_user_shell "zsh" || [ -f "$ZSHRC_PATH" ]; then
+        add_posix_target "$ZSHRC_PATH"
+    fi
+
+    if is_user_shell "fish" || [ -d "$FISH_CONFIG_ROOT" ] || command -v fish >/dev/null 2>&1; then
+        WANT_FISH_TARGET=1
+    fi
+
+    if [ -f "$HOME/.profile" ]; then
+        add_posix_target "$HOME/.profile"
+    elif [ -z "$POSIX_PROFILE_TARGETS" ] && [ "$WANT_FISH_TARGET" -eq 0 ]; then
+        add_posix_target "$HOME/.profile"
+    fi
+}
+
+ensure_posix_profile_block() {
+    _epp_file="$1"
+    _epp_tmp="$2"
+    _epp_qdir="$(posix_single_quote "$INSTALL_DIR")"
+    _epp_dir="$(dirname "$_epp_file")"
+
+    if [ -f "$_epp_file" ] \
+        && grep -Fq "$MARKER_START" "$_epp_file" 2>/dev/null \
+        && grep -Fq "$MARKER_END" "$_epp_file" 2>/dev/null; then
+        if grep -Fq "export PATH=${_epp_qdir}:" "$_epp_file" 2>/dev/null; then
+            return 0
+        fi
+        if ! strip_blip_block_to_file "$_epp_file" "$_epp_tmp" 2>/dev/null \
+            || ! ( cat "$_epp_tmp" > "$_epp_file" ) 2>/dev/null; then
+            return 1
+        fi
+    fi
+
+    if ! mkdir -p "$_epp_dir" 2>/dev/null; then
+        return 1
+    fi
+
+    _epp_prefix=""
+    if [ -f "$_epp_file" ] && [ -s "$_epp_file" ]; then
+        _epp_last="$(tail -c 1 "$_epp_file" 2>/dev/null || printf 'x')"
+        if [ -n "$_epp_last" ]; then
+            _epp_prefix="
+
+"
+        else
+            _epp_prefix="
+"
+        fi
+    fi
+
+    # shellcheck disable=SC2016
+    if (
+        printf '%s%s\n' "$_epp_prefix" "$MARKER_START"
+        printf 'case ":$PATH:" in\n'
+        printf '    *:%s:*) ;;\n' "$_epp_qdir"
+        printf '    *) export PATH=%s:"$PATH" ;;\n' "$_epp_qdir"
+        printf 'esac\n'
+        printf '%s\n' "$MARKER_END"
+    ) >> "$_epp_file" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+ensure_fish_profile_file() {
+    _efp_tmp="$1"
+    _efp_qdir="$(fish_single_quote "$INSTALL_DIR")"
+    _efp_dir="$(dirname "$FISH_CONF_PATH")"
+
+    # shellcheck disable=SC2016
+    (
+        printf '%s\n' "$MARKER_START"
+        printf 'if not contains -- %s $PATH\n' "$_efp_qdir"
+        printf '    if type -q fish_add_path\n'
+        printf '        fish_add_path -g --path -- %s; or true\n' "$_efp_qdir"
+        printf '    else if test -d %s\n' "$_efp_qdir"
+        printf '        set -gx PATH %s $PATH\n' "$_efp_qdir"
+        printf '    end\n'
+        printf 'end\n'
+        printf '%s\n' "$MARKER_END"
+    ) > "$_efp_tmp"
+
+    if [ -f "$FISH_CONF_PATH" ] && cmp -s "$_efp_tmp" "$FISH_CONF_PATH" 2>/dev/null; then
+        return 0
+    fi
+
+    if mkdir -p "$_efp_dir" 2>/dev/null && ( cat "$_efp_tmp" > "$FISH_CONF_PATH" ) 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
 
 if [ "$UNINSTALL" -eq 1 ]; then
+    UNINSTALL_TMP=''
+    if [ "$DRY_RUN" -eq 0 ] && [ "$NO_MODIFY_PATH" -eq 0 ]; then
+        UNINSTALL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/blip-uninstall.XXXXXX")"
+        trap 'rm -rf "$UNINSTALL_TMP"' EXIT INT TERM
+    fi
     print_header
     if [ -e "$INSTALL_DIR/$PROG" ]; then
         if [ "$DRY_RUN" -eq 1 ]; then
@@ -292,6 +696,39 @@ if [ "$UNINSTALL" -eq 1 ]; then
             rm -f "$MAN_PATH"
             ok_row 'Removed' "$MAN_PATH"
         fi
+    fi
+    if [ -e "$DESKTOP_PATH" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            row 'Would remove' "$DESKTOP_PATH"
+        else
+            rm -f "$DESKTOP_PATH"
+            ok_row 'Removed' "$DESKTOP_PATH"
+        fi
+    fi
+    if [ -e "$DESKTOP_ICON_PATH" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            row 'Would remove' "$DESKTOP_ICON_PATH"
+        else
+            rm -f "$DESKTOP_ICON_PATH"
+            ok_row 'Removed' "$DESKTOP_ICON_PATH"
+        fi
+    fi
+    if [ "$NO_MODIFY_PATH" -eq 0 ]; then
+        if [ -f "$FISH_CONF_PATH" ] && grep -Fq "$MARKER_START" "$FISH_CONF_PATH" 2>/dev/null; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                row 'Would remove' "$(pretty_path "$FISH_CONF_PATH")"
+            else
+                rm -f "$FISH_CONF_PATH"
+                ok_row 'Removed' "$(pretty_path "$FISH_CONF_PATH")"
+            fi
+        fi
+        for rc_candidate in \
+            "$HOME/.bashrc" \
+            "$HOME/.bash_profile" \
+            "$ZSHRC_PATH" \
+            "$HOME/.profile"; do
+            remove_posix_profile_block "$rc_candidate" "${UNINSTALL_TMP:-/tmp}/rc.clean" || true
+        done
     fi
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '\n'
@@ -339,9 +776,6 @@ if [ "$OS_NAME" = "macos" ]; then
         esac
     fi
 else
-    if [ -f /etc/alpine-release ] || { command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; }; then
-        die "musl-based Linux detected. Prebuilt binaries target glibc. Build from source with: cargo install --git https://github.com/${REPO}"
-    fi
     case "$MACHINE" in
         x86_64|amd64)
             ARCH="x86_64"
@@ -364,6 +798,11 @@ fi
 ASSET_URL="${BASE_URL}/${ASSET}"
 SUMS_URL="${BASE_URL}/SHA256SUMS"
 
+PATH_ALREADY_HAS_DIR=0
+if path_has_dir "$INSTALL_DIR"; then
+    PATH_ALREADY_HAS_DIR=1
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
     print_header
     row 'Platform' "$OS_NAME $ARCH"
@@ -373,6 +812,35 @@ if [ "$DRY_RUN" -eq 1 ]; then
     row 'Checksums' "$SUMS_URL"
     row 'Install dir' "$INSTALL_DIR"
     row 'Man page' "$MAN_PATH"
+    if [ "$OS_NAME" = "linux" ]; then
+        if [ "$NO_DESKTOP" -eq 1 ]; then
+            row 'Desktop' 'skipped (--no-desktop)'
+        else
+            row 'Desktop' "$DESKTOP_PATH"
+        fi
+    fi
+    if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+        row 'PATH' 'skipped (--no-modify-path)'
+    elif [ "$PATH_ALREADY_HAS_DIR" -eq 1 ]; then
+        row 'PATH' "already contains $(pretty_path "$INSTALL_DIR")"
+    else
+        select_shell_targets "$OS_NAME"
+        dry_targets=""
+        if [ -n "$POSIX_PROFILE_TARGETS" ]; then
+            while IFS= read -r t; do
+                [ -n "$t" ] || continue
+                pt="$(pretty_path "$t")"
+                dry_targets="${dry_targets:+$dry_targets, }$pt"
+            done <<EOF
+$POSIX_PROFILE_TARGETS
+EOF
+        fi
+        if [ "$WANT_FISH_TARGET" -eq 1 ]; then
+            pt="$(pretty_path "$FISH_CONF_PATH")"
+            dry_targets="${dry_targets:+$dry_targets, }$pt"
+        fi
+        row 'PATH' "would configure ${dry_targets:-shell profile}"
+    fi
     if [ -e "$INSTALL_DIR/$PROG" ]; then
         row 'Installed' "$("$INSTALL_DIR/$PROG" --version 2>/dev/null || echo 'present')"
     fi
@@ -382,8 +850,12 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/blip-install.XXXXXX")"
+STAGE_BIN=""
 cleanup() {
     rm -rf "$TMPDIR"
+    if [ -n "${STAGE_BIN:-}" ] && [ -e "$STAGE_BIN" ]; then
+        rm -f "$STAGE_BIN" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT INT TERM
 
@@ -392,7 +864,22 @@ fetch() {
         curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
             --connect-timeout 10 "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$2" "$1"
+        _wget_help="$(wget --help 2>&1 || true)"
+        case "$_wget_help" in
+            *--https-only*)
+                wget -q --https-only --timeout=15 --tries=3 -O "$2" "$1"
+                ;;
+            *)
+                case "$1" in
+                    https://*)
+                        wget -q -T 15 -O "$2" "$1"
+                        ;;
+                    *)
+                        die "refusing non-HTTPS download URL: $1"
+                        ;;
+                esac
+                ;;
+        esac
     else
         die "curl or wget is required"
     fi
@@ -400,11 +887,11 @@ fetch() {
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{ print $1 }'
+        sha256sum "$1" | awk '{ print tolower($1) }'
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{ print $1 }'
+        shasum -a 256 "$1" | awk '{ print tolower($1) }'
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$1" | awk '{ print $NF }'
+        openssl dgst -sha256 "$1" | awk '{ print tolower($NF) }'
     else
         die "sha256sum, shasum, or openssl is required to verify checksums"
     fi
@@ -428,10 +915,25 @@ fetch "$SUMS_URL" "$TMPDIR/SHA256SUMS"
 BYTES="$(wc -c < "$TMPDIR/$ASSET" | tr -d '[:space:]')"
 SIZE="$(awk -v b="$BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')"
 
-EXPECTED="$(awk -v name="$ASSET" '$2 == name { print $1 }' "$TMPDIR/SHA256SUMS")"
+EXPECTED="$(awk -v name="$ASSET" '{
+    f = $2
+    sub(/^\*/, "", f)
+    if (f == name) {
+        print tolower($1)
+        exit
+    }
+}' "$TMPDIR/SHA256SUMS")"
 if [ -z "$EXPECTED" ]; then
     die "checksum for $ASSET was not found in SHA256SUMS"
 fi
+if [ "${#EXPECTED}" -ne 64 ]; then
+    die "malformed SHA-256 checksum in SHA256SUMS for $ASSET"
+fi
+case "$EXPECTED" in
+    *[!0-9a-f]*)
+        die "malformed SHA-256 checksum in SHA256SUMS for $ASSET"
+        ;;
+esac
 ACTUAL="$(sha256_file "$TMPDIR/$ASSET")"
 if [ "$ACTUAL" != "$EXPECTED" ]; then
     die "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)"
@@ -454,10 +956,20 @@ if ! RUN_OUTPUT="$("$TMPDIR/$ASSET" --version 2>&1)"; then
 fi
 ok_row 'Binary' "$RUN_OUTPUT"
 
-mkdir -p "$INSTALL_DIR"
-if ! install -m 0755 "$TMPDIR/$ASSET" "$INSTALL_DIR/$PROG"; then
+if ! mkdir -p "$INSTALL_DIR" 2>/dev/null; then
+    die "could not create $INSTALL_DIR (set BLIP_INSTALL_DIR to a writable directory)"
+fi
+if ! STAGE_BIN="$(mktemp "$INSTALL_DIR/.${PROG}.tmp.XXXXXX" 2>/dev/null)"; then
+    STAGE_BIN=""
+    die "could not stage binary in $INSTALL_DIR (set BLIP_INSTALL_DIR to a writable directory)"
+fi
+if ! cp "$TMPDIR/$ASSET" "$STAGE_BIN" 2>/dev/null \
+    || ! chmod 0755 "$STAGE_BIN" 2>/dev/null \
+    || ! mv -f "$STAGE_BIN" "$INSTALL_DIR/$PROG" 2>/dev/null; then
+    rm -f "$STAGE_BIN" 2>/dev/null || true
     die "could not install to $INSTALL_DIR (set BLIP_INSTALL_DIR to a writable directory)"
 fi
+STAGE_BIN=""
 ok_row 'Installed' "$INSTALL_DIR/$PROG"
 
 if "$INSTALL_DIR/$PROG" --man > "$TMPDIR/${PROG}.1" 2>/dev/null \
@@ -468,23 +980,76 @@ else
     note_row 'Man page' "could not write to $MAN_PATH (run: blip --man)"
 fi
 
+if [ "$OS_NAME" = "linux" ]; then
+    if [ "$NO_DESKTOP" -eq 1 ]; then
+        note_row 'Desktop' 'skipped (--no-desktop)'
+    elif "$INSTALL_DIR/$PROG" --install-desktop >/dev/null 2>&1; then
+        ok_row 'Desktop' "$DESKTOP_PATH"
+    else
+        note_row 'Desktop' "could not write to $DESKTOP_PATH (run: blip --install-desktop)"
+    fi
+fi
+
 if [ -n "$PREV_VERSION" ] && [ "$PREV_VERSION" != "$RUN_OUTPUT" ]; then
     ok_row 'Updated' "$PREV_VERSION $SYM_ARROW $RUN_OUTPUT"
 fi
-printf '\n'
 
-case ":${PATH:-}:" in
-    *":$INSTALL_DIR:"*)
+# Warn if a different blip binary earlier on PATH would shadow this install.
+EXISTING_BIN="$(command -v "$PROG" 2>/dev/null || true)"
+if [ -n "$EXISTING_BIN" ] && [ "$EXISTING_BIN" != "$INSTALL_DIR/$PROG" ] \
+    && ! [ "$EXISTING_BIN" -ef "$INSTALL_DIR/$PROG" ]; then
+    note_row 'Shadowed' "another blip exists earlier on PATH: $EXISTING_BIN"
+fi
+
+# Configure shell PATH profiles when needed.
+CONFIGURED_PROFILES=""
+case "$INSTALL_DIR" in
+    *:*)
+        note_row 'PATH' "cannot auto-configure PATH because BLIP_INSTALL_DIR contains ':'"
         ;;
     *)
-        note_row 'PATH' "$INSTALL_DIR is not on your PATH"
-        printf '    %s\n' "$(dim 'Add it with:')"
-        # shellcheck disable=SC2016
-        printf '      %s\n' "$(accent "export PATH=\"$INSTALL_DIR:\$PATH\"")"
-        printf '    %s\n\n' "$(dim 'Then restart your shell or add that line to your shell profile.')"
+        if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+            if [ "$PATH_ALREADY_HAS_DIR" -eq 0 ]; then
+                note_row 'PATH' "skipped (--no-modify-path); $(pretty_path "$INSTALL_DIR") is not on PATH"
+            fi
+        elif [ "$PATH_ALREADY_HAS_DIR" -eq 1 ]; then
+            # Current PATH already includes INSTALL_DIR; avoid cluttering POSIX dotfiles,
+            # while still ensuring Fish has conf.d/blip.fish if Fish is actively configured.
+            if [ "$INSTALL_DIR" != "/usr/local/bin" ] \
+                && [ "$INSTALL_DIR" != "/usr/bin" ] \
+                && [ "$INSTALL_DIR" != "/bin" ] \
+                && { is_user_shell "fish" || [ -d "$FISH_CONFIG_ROOT" ]; }; then
+                ensure_fish_profile_file "$TMPDIR/blip.fish" || true
+            fi
+        else
+            select_shell_targets "$OS_NAME"
+            if [ -n "$POSIX_PROFILE_TARGETS" ]; then
+                while IFS= read -r target_rc; do
+                    [ -n "$target_rc" ] || continue
+                    if ensure_posix_profile_block "$target_rc" "$TMPDIR/rc.clean"; then
+                        pt="$(pretty_path "$target_rc")"
+                        CONFIGURED_PROFILES="${CONFIGURED_PROFILES:+$CONFIGURED_PROFILES, }$pt"
+                    fi
+                done <<EOF
+$POSIX_PROFILE_TARGETS
+EOF
+            fi
+            if [ "$WANT_FISH_TARGET" -eq 1 ]; then
+                if ensure_fish_profile_file "$TMPDIR/blip.fish"; then
+                    pt="$(pretty_path "$FISH_CONF_PATH")"
+                    CONFIGURED_PROFILES="${CONFIGURED_PROFILES:+$CONFIGURED_PROFILES, }$pt"
+                fi
+            fi
+            if [ -n "$CONFIGURED_PROFILES" ]; then
+                ok_row 'PATH' "configured $(pretty_path "$INSTALL_DIR") ($CONFIGURED_PROFILES)"
+            else
+                note_row 'PATH' "could not update shell profile for $(pretty_path "$INSTALL_DIR")"
+            fi
+        fi
         ;;
 esac
 
+printf '\n'
 print_quick_start
 printf '\n'
 printf '  %s %s\n' "$(heading 'History')" "$(dim "$HOME/.blip/history.db")"
@@ -494,4 +1059,67 @@ printf '\n'
 print_footer
 printf '\n'
 printf '  %s\n' "$(down "$SYM_OK") $(strong 'blip is ready.')"
+
+format_source_target() {
+    _fst_raw="$1"
+    _fst_shell="$2"
+    _fst_pretty="$(pretty_path "$_fst_raw")"
+    # shellcheck disable=SC2088
+    case "$_fst_pretty" in
+        "~/"*)
+            case "$_fst_pretty" in
+                *" "*|*"'"*)
+                    if [ "$_fst_shell" = "fish" ]; then
+                        fish_single_quote "$_fst_raw"
+                    else
+                        posix_single_quote "$_fst_raw"
+                    fi
+                    ;;
+                *)
+                    printf '%s' "$_fst_pretty"
+                    ;;
+            esac
+            ;;
+        *)
+            if [ "$_fst_shell" = "fish" ]; then
+                fish_single_quote "$_fst_raw"
+            else
+                posix_single_quote "$_fst_raw"
+            fi
+            ;;
+    esac
+}
+
+if [ "$PATH_ALREADY_HAS_DIR" -eq 0 ]; then
+    printf '\n'
+    if [ -n "$CONFIGURED_PROFILES" ]; then
+        RELOAD_CMD=""
+        if [ "$USER_SHELL" = "fish" ] && [ -f "$FISH_CONF_PATH" ]; then
+            RELOAD_CMD="source $(format_source_target "$FISH_CONF_PATH" fish)"
+        elif [ "$USER_SHELL" = "zsh" ] && [ -f "$ZSHRC_PATH" ]; then
+            RELOAD_CMD="source $(format_source_target "$ZSHRC_PATH" zsh)"
+        elif [ "$OS_NAME" = "macos" ] && [ "$USER_SHELL" = "bash" ] && [ -f "$HOME/.bash_profile" ]; then
+            RELOAD_CMD="source ~/.bash_profile"
+        elif [ -f "$HOME/.bashrc" ]; then
+            RELOAD_CMD="source ~/.bashrc"
+        elif [ -f "$HOME/.profile" ]; then
+            RELOAD_CMD="source ~/.profile"
+        fi
+        note_row 'Next step' 'Open a new terminal tab, or run in this shell:'
+        if [ -n "$RELOAD_CMD" ]; then
+            printf '      %s\n' "$(accent "$RELOAD_CMD")"
+        else
+            # shellcheck disable=SC2016
+            printf '      %s\n' "$(accent "export PATH=$(posix_single_quote "$INSTALL_DIR"):\"\$PATH\"")"
+        fi
+    else
+        note_row 'Next step' "Add $(pretty_path "$INSTALL_DIR") to your PATH:"
+        if [ "$USER_SHELL" = "fish" ]; then
+            printf '      %s\n' "$(accent "fish_add_path $(fish_single_quote "$INSTALL_DIR")")"
+        else
+            # shellcheck disable=SC2016
+            printf '      %s\n' "$(accent "export PATH=$(posix_single_quote "$INSTALL_DIR"):\"\$PATH\"")"
+        fi
+    fi
+fi
 printf '\n'
